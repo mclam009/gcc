@@ -8887,6 +8887,164 @@ gfc_resolve_omp_assumptions (gfc_omp_assumptions *assume)
 		 &el->expr->where);
 }
 
+/* Return true if the map list item N refers to a component.  */
+
+static bool
+omp_map_component_ref_p (gfc_omp_namelist *n)
+{
+  if (n->expr && n->expr->expr_type == EXPR_VARIABLE)
+    for (gfc_ref *ref = n->expr->ref; ref; ref = ref->next)
+      if (ref->type == REF_COMPONENT)
+	return true;
+  return false;
+}
+
+/* Return true if the map list item N maps the whole of its variable.  */
+
+static bool
+omp_map_whole_p (gfc_omp_namelist *n)
+{
+  return (n->expr == NULL
+	  || (n->expr->expr_type == EXPR_VARIABLE
+	      && n->expr->ref
+	      && n->expr->ref->type == REF_ARRAY
+	      && n->expr->ref->u.ar.type == AR_FULL
+	      && n->expr->ref->next == NULL));
+}
+
+/* Return true if the map list item N maps an element of an array that is
+   not a component.  */
+
+static bool
+omp_map_element_p (gfc_omp_namelist *n)
+{
+  return (n->expr
+	  && n->expr->expr_type == EXPR_VARIABLE
+	  && n->expr->ref
+	  && n->expr->ref->type == REF_ARRAY
+	  && n->expr->ref->u.ar.type == AR_ELEMENT
+	  && n->expr->ref->next == NULL);
+}
+
+/* Return true if gfc_trans_omp_clauses merges the map list items A and B into
+   one clause: they map the same part of a variable with the same
+   modifiers.  */
+
+static bool
+omp_map_merged_p (gfc_omp_namelist *a, gfc_omp_namelist *b)
+{
+  return (a->sym == b->sym
+	  && !omp_map_component_ref_p (a)
+	  && gfc_dep_compare_expr (a->expr, b->expr) == 0
+	  && ((a->u.map.op & ~OMP_MAP_TOFROM)
+	      == (b->u.map.op & ~OMP_MAP_TOFROM)));
+}
+
+/* Return true if a map clause maps the variable SYM itself, not through a
+   pointer: SYM is not a dummy argument (other than a VALUE one), allocatable
+   or a pointer, and its size is constant.  */
+
+static bool
+omp_map_direct_p (gfc_symbol *sym)
+{
+  if (sym->ts.type == BT_CLASS
+      || sym->attr.allocatable
+      || sym->attr.pointer
+      || sym->attr.cray_pointee
+      || sym->attr.associate_var
+      || (sym->attr.dummy && !sym->attr.value))
+    return false;
+  if (sym->ts.type == BT_CHARACTER
+      && (!sym->ts.u.cl
+	  || !sym->ts.u.cl->length
+	  || sym->ts.u.cl->length->expr_type != EXPR_CONSTANT))
+    return false;
+  return (!sym->attr.dimension
+	  || (sym->as && gfc_is_compile_time_shape (sym->as)));
+}
+
+/* N is an item of the map list MAPS of CODE, whose items before N are
+   resolved.  OpenMP 5.0 allows a variable in several map clauses of a
+   construct.  gfc_trans_omp_clauses merges the items that map the same part
+   of a variable with the same modifiers, but the gimplifier cannot take every
+   set of clauses that remains, as each of them also maps the data pointer of
+   the descriptor of an allocatable or pointer array, or the pointer through
+   which another variable is mapped, with a bias or kind of its own.  Return
+   false if N is a clause that it cannot take: for an allocatable or pointer
+   array, a clause when it or an earlier one that is not merged with it maps
+   an array section, or, for an allocatable array, when only one of the two
+   has the 'always' modifier; for another variable that is mapped through a
+   pointer, a third clause that maps the whole variable.  'target exit data'
+   drops those pointer maps and takes them all.  An array element that an
+   earlier clause maps too is an error for every variable and construct: the
+   two clauses have the same trees, the pointer through which the element is
+   mapped included, and the gimplifier links the second mapping group to
+   itself and then loops forever.  */
+
+static bool
+omp_map_duplicate_ok_p (gfc_code *code, gfc_omp_namelist *maps,
+			gfc_omp_namelist *n)
+{
+  gfc_symbol *sym = n->sym;
+  if (omp_map_component_ref_p (n))
+    return true;
+
+  /* N adds no clause if it is merged with an earlier item.  */
+  for (gfc_omp_namelist *n2 = maps; n2 != n; n2 = n2->next)
+    if (omp_map_merged_p (n2, n))
+      return true;
+
+  if (omp_map_element_p (n))
+    for (gfc_omp_namelist *n2 = maps; n2 != n; n2 = n2->next)
+      if (n2->sym == sym
+	  && !omp_map_component_ref_p (n2)
+	  && gfc_dep_compare_expr (n2->expr, n->expr) == 0)
+	return false;
+
+  if ((code && code->op == EXEC_OMP_TARGET_EXIT_DATA)
+      || omp_map_direct_p (sym))
+    return true;
+
+  const symbol_attribute *attr = &sym->attr;
+  if (sym->ts.type == BT_CLASS && CLASS_DATA (sym))
+    attr = &CLASS_DATA (sym)->attr;
+  if (attr->dimension
+      && (attr->allocatable || attr->pointer || attr->class_pointer))
+    {
+      /* gfc_trans_omp_clauses maps the data pointer of a pointer array as
+	 with 'always' anyway.  */
+      int always = OMP_MAP_ALWAYS_TO & ~OMP_MAP_TO;
+      if (sym->ts.type != BT_CLASS && sym->attr.pointer)
+	always = 0;
+      for (gfc_omp_namelist *n2 = maps; n2 != n; n2 = n2->next)
+	if (n2->sym == sym
+	    && !omp_map_component_ref_p (n2)
+	    && (!omp_map_whole_p (n2)
+		|| !omp_map_whole_p (n)
+		|| (n2->u.map.op & always) != (n->u.map.op & always)))
+	  return false;
+      return true;
+    }
+
+  if (!omp_map_whole_p (n))
+    return true;
+  /* Count the earlier clauses that map the whole variable.  */
+  unsigned whole_clauses = 0;
+  for (gfc_omp_namelist *n2 = maps; n2 != n; n2 = n2->next)
+    if (n2->sym == sym
+	&& !omp_map_component_ref_p (n2)
+	&& omp_map_whole_p (n2))
+      {
+	gfc_omp_namelist *n3;
+	for (n3 = maps; n3 != n2; n3 = n3->next)
+	  if (omp_map_merged_p (n3, n2))
+	    break;
+	if (n3 == n2)
+	  whole_clauses++;
+      }
+  return whole_clauses < 2;
+}
+
 
 /* OpenMP directive resolving routines.  */
 
@@ -9310,7 +9468,7 @@ resolve_omp_clauses (gfc_code *code, gfc_omp_clauses *omp_clauses,
 		gfc_error ("Symbol %qs has mixed component and non-component "
 			   "accesses at %L", n->sym->name, &n->where);
 	    }
-	  else if (n->sym->mark)
+	  else if ((openacc || list != OMP_LIST_MAP) && n->sym->mark)
 	    gfc_error ("Symbol %qs present on multiple clauses at %L",
 		       n->sym->name, &n->where);
 	  else
@@ -9904,6 +10062,14 @@ resolve_omp_clauses (gfc_code *code, gfc_omp_clauses *omp_clauses,
 				     &n->where);
 		      }
 		  }
+		/* Here, as comparing the expressions needs them resolved.  */
+		if (list == OMP_LIST_MAP
+		    && !openacc
+		    && (!n->expr || resolved)
+		    && !omp_map_duplicate_ok_p (code, omp_clauses->lists[list],
+						n))
+		  gfc_error ("Symbol %qs present on multiple clauses at %L",
+			     n->sym->name, &n->where);
 		if (list == OMP_LIST_MAP
 		    && (n->sym->attr.omp_groupprivate
 			|| n->sym->attr.omp_declare_target_local))

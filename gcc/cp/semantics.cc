@@ -7831,6 +7831,9 @@ finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
   tree init_no_targetsync_clause = NULL_TREE;
   tree depend_clause = NULL_TREE;
 
+  if (!openacc)
+    clauses = omp_remove_duplicate_maps (clauses, true);
+
   bitmap_obstack_initialize (NULL);
   bitmap_initialize (&generic_head, &bitmap_default_obstack);
   bitmap_initialize (&firstprivate_head, &bitmap_default_obstack);
@@ -9568,6 +9571,11 @@ finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
 		     && (OMP_CLAUSE_MAP_KIND (c)
 			 == GOMP_MAP_FIRSTPRIVATE_POINTER))
 	      {
+		/* Also for OpenMP, whose map clauses may name a variable more
+		   than once, as in C: a second firstprivate pointer for the
+		   variable (another section of the same pointer or array) would
+		   give two mapping groups with the same firstprivate pointer,
+		   which the gimplifier cannot take.  */
 		if (bitmap_bit_p (&generic_head, DECL_UID (t))
 		    || bitmap_bit_p (&firstprivate_head, DECL_UID (t))
 		    || bitmap_bit_p (&map_firstprivate_head, DECL_UID (t)))
@@ -9590,10 +9598,32 @@ finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
 	    else if (OMP_CLAUSE_CODE (c) == OMP_CLAUSE_MAP
 		     && (OMP_CLAUSE_MAP_KIND (c)
 			 == GOMP_MAP_FIRSTPRIVATE_REFERENCE))
-	      bitmap_set_bit (&map_firstprivate_head, DECL_UID (t));
+	      {
+		/* Likewise a second firstprivate reference for OpenMP (for
+		   array sections through a reference; a reference that a
+		   clause maps whole is checked below): two mapping groups
+		   with the same firstprivate reference, which the gimplifier
+		   cannot take either.  OpenACC data clauses take them, as
+		   before.  */
+		if (!openacc
+		    && bitmap_bit_p (&map_firstprivate_head, DECL_UID (t)))
+		  {
+		    error_at (OMP_CLAUSE_LOCATION (c),
+			      "%qD appears more than once in data clauses", t);
+		    remove = true;
+		  }
+		else
+		  bitmap_set_bit (&map_firstprivate_head, DECL_UID (t));
+	      }
 	    else if (bitmap_bit_p (&map_head, DECL_UID (t))
 		     && !bitmap_bit_p (&map_field_head, DECL_UID (t))
 		     && ort != C_ORT_OMP
+		     /* On a target construct the gimplifier gives a VLA a
+			firstprivate pointer for each clause that maps it,
+			and it cannot take two of them.  */
+		     && (ort != C_ORT_OMP_TARGET
+			 || (DECL_SIZE (t)
+			     && !poly_int_tree_p (DECL_SIZE (t))))
 		     && ort != C_ORT_OMP_EXIT_DATA)
 	      {
 		if (OMP_CLAUSE_CODE (c) != OMP_CLAUSE_MAP)
@@ -9661,7 +9691,36 @@ finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
 		tree nc = ai.expand_map_clause (c, OMP_CLAUSE_DECL (c),
 						addr_tokens, ort);
 		if (nc != error_mark_node)
-		  c = nc;
+		  {
+		    /* The loop does not visit the nodes of this expansion: for
+		       a reference that an OpenMP clause maps whole, diagnose
+		       a second firstprivate reference here, as for those of
+		       array sections above, and remove the group.  */
+		    for (tree n = c; n != nc; )
+		      {
+			n = OMP_CLAUSE_CHAIN (n);
+			if (!openacc
+			    && OMP_CLAUSE_CODE (n) == OMP_CLAUSE_MAP
+			    && (OMP_CLAUSE_MAP_KIND (n)
+				== GOMP_MAP_FIRSTPRIVATE_REFERENCE)
+			    && DECL_P (OMP_CLAUSE_DECL (n)))
+			  {
+			    tree d = OMP_CLAUSE_DECL (n);
+			    if (bitmap_bit_p (&map_firstprivate_head,
+					      DECL_UID (d)))
+			      {
+				error_at (OMP_CLAUSE_LOCATION (c),
+					  "%qD appears more than once in map "
+					  "clauses", d);
+				remove = true;
+			      }
+			    else
+			      bitmap_set_bit (&map_firstprivate_head,
+					      DECL_UID (d));
+			  }
+		      }
+		    c = nc;
+		  }
 	      }
 	  }
 	  break;

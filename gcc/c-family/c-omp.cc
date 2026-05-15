@@ -3417,6 +3417,64 @@ c_omp_adjust_map_clauses (tree clauses, bool is_target)
     }
 }
 
+/* Diagnose and remove the map clauses of *CLAUSES with a map type that the
+   directive CODE, OMP_TARGET_ENTER_DATA or OMP_TARGET_EXIT_DATA, does not
+   allow.  This checks the clauses as written: finishing them merges the map
+   clauses for the same variable, so that 'map (to: x) map (from: x)' becomes
+   'map (tofrom: x)', which both directives allow.  The other map types,
+   'tofrom' among them, are left to the check after the clauses are finished.
+   Return true if a clause was removed.  */
+
+bool
+c_omp_check_data_map_types (tree *clauses, enum tree_code code)
+{
+  bool enter_data = code == OMP_TARGET_ENTER_DATA;
+  bool removed = false;
+  for (tree *pc = clauses; *pc;)
+    {
+      bool ok = true;
+      if (OMP_CLAUSE_CODE (*pc) == OMP_CLAUSE_MAP)
+	switch (OMP_CLAUSE_MAP_KIND (*pc))
+	  {
+	  case GOMP_MAP_ALLOC:
+	  case GOMP_MAP_PRESENT_ALLOC:
+	  case GOMP_MAP_TO:
+	  case GOMP_MAP_ALWAYS_TO:
+	  case GOMP_MAP_PRESENT_TO:
+	  case GOMP_MAP_ALWAYS_PRESENT_TO:
+	    ok = enter_data;
+	    break;
+	  case GOMP_MAP_FROM:
+	  case GOMP_MAP_ALWAYS_FROM:
+	  case GOMP_MAP_PRESENT_FROM:
+	  case GOMP_MAP_ALWAYS_PRESENT_FROM:
+	  case GOMP_MAP_RELEASE:
+	  case GOMP_MAP_DELETE:
+	    ok = !enter_data;
+	    break;
+	  default:
+	    break;
+	  }
+      if (ok)
+	{
+	  pc = &OMP_CLAUSE_CHAIN (*pc);
+	  continue;
+	}
+      if (enter_data)
+	error_at (OMP_CLAUSE_LOCATION (*pc),
+		  "%<#pragma omp target enter data%> with map-type other "
+		  "than %<to%>, %<tofrom%> or %<alloc%> on %<map%> clause");
+      else
+	error_at (OMP_CLAUSE_LOCATION (*pc),
+		  "%<#pragma omp target exit data%> with map-type other "
+		  "than %<from%>, %<tofrom%>, %<release%> or %<delete%> "
+		  "on %<map%> clause");
+      *pc = OMP_CLAUSE_CHAIN (*pc);
+      removed = true;
+    }
+  return removed;
+}
+
 /* Maybe strip off an indirection from a "converted" reference, then find the
    origin of a pointer (i.e. without any offset).  */
 

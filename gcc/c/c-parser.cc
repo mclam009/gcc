@@ -27079,9 +27079,12 @@ c_parser_omp_target_enter_data (location_t loc, c_parser *parser,
 
   tree clauses
     = c_parser_omp_all_clauses (parser, OMP_TARGET_ENTER_DATA_CLAUSE_MASK,
-				"#pragma omp target enter data");
+				"#pragma omp target enter data", false);
+  /* Check the map types before finishing merges the clauses.  */
+  int map_seen
+    = c_omp_check_data_map_types (&clauses, OMP_TARGET_ENTER_DATA) ? 1 : 0;
+  clauses = c_finish_omp_clauses (clauses, C_ORT_OMP);
   c_omp_adjust_map_clauses (clauses, false);
-  int map_seen = 0;
   for (tree *pc = &clauses; *pc;)
     {
       if (OMP_CLAUSE_CODE (*pc) == OMP_CLAUSE_MAP)
@@ -27190,9 +27193,11 @@ c_parser_omp_target_exit_data (location_t loc, c_parser *parser,
   tree clauses
     = c_parser_omp_all_clauses (parser, OMP_TARGET_EXIT_DATA_CLAUSE_MASK,
 				"#pragma omp target exit data", false);
+  /* Check the map types before finishing merges the clauses.  */
+  int map_seen
+    = c_omp_check_data_map_types (&clauses, OMP_TARGET_EXIT_DATA) ? 1 : 0;
   clauses = c_finish_omp_clauses (clauses, C_ORT_OMP_EXIT_DATA);
   c_omp_adjust_map_clauses (clauses, false);
-  int map_seen = 0;
   for (tree *pc = &clauses; *pc;)
     {
       if (OMP_CLAUSE_CODE (*pc) == OMP_CLAUSE_MAP)
