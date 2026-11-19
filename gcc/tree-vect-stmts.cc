@@ -4218,6 +4218,37 @@ vectorizable_simd_clone_call (vec_info *vinfo, stmt_vec_info stmt_info,
 			       ? POINTER_PLUS_EXPR : PLUS_EXPR, opt,
 			       thisarginfo.op, bias);
 	    }
+	  /* An epilogue loop starts after the iterations of the main loop
+	     and its prologue, but the base above was recorded for the
+	     original loop.  Advance it by those iterations times the step,
+	     as update_epilogue_loop_vinfo does for the data references.  */
+	  if (LOOP_VINFO_DRS_ADVANCED_BY (loop_vinfo)
+	      && !thisarginfo.simd_lane_linear)
+	    {
+	      tree adv = LOOP_VINFO_DRS_ADVANCED_BY (loop_vinfo);
+	      tree step = simd_clone_info[i * 3 + 2];
+	      tree opt = TREE_TYPE (thisarginfo.op);
+	      if (POINTER_TYPE_P (opt))
+		{
+		  tree bias = fold_build2 (MULT_EXPR, sizetype,
+					   fold_convert (sizetype, adv),
+					   fold_convert (sizetype, step));
+		  thisarginfo.op = fold_build2 (POINTER_PLUS_EXPR, opt,
+						thisarginfo.op, bias);
+		}
+	      else
+		{
+		  /* Unsigned arithmetic: no signed overflow in the bias.  */
+		  tree utype = unsigned_type_for (opt);
+		  tree bias = fold_build2 (MULT_EXPR, utype,
+					   fold_convert (utype, adv),
+					   fold_convert (utype, step));
+		  tree base = fold_build2 (PLUS_EXPR, utype,
+					   fold_convert (utype, thisarginfo.op),
+					   bias);
+		  thisarginfo.op = fold_convert (opt, base);
+		}
+	    }
 	}
       else if (cost_vec
 	       && thisarginfo.dt != vect_constant_def
