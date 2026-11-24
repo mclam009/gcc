@@ -346,6 +346,7 @@ pstl_headers = \
 	${pstl_srcdir}/numeric_fwd.h \
 	${pstl_srcdir}/numeric_impl.h \
 	${pstl_srcdir}/parallel_backend.h \
+	${pstl_srcdir}/parallel_backend_omp.h \
 	${pstl_srcdir}/parallel_backend_tbb.h \
 	${pstl_srcdir}/parallel_backend_serial.h \
 	${pstl_srcdir}/parallel_backend_utils.h \

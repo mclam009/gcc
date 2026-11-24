@@ -949,8 +949,14 @@ namespace __gnu_cxx
 # ifndef _GLIBCXX_USE_TBB_PAR_BACKEND
 #  define _GLIBCXX_USE_TBB_PAR_BACKEND __has_include(<tbb/tbb.h>)
 # endif
+// The OpenMP backend is opt-in, requires -fopenmp and takes precedence over TBB
+# ifndef _GLIBCXX_USE_OPENMP_PAR_BACKEND
+#  define _GLIBCXX_USE_OPENMP_PAR_BACKEND 0
+# endif
 // This section will need some rework when a new (default) backend type is added
-# if _GLIBCXX_USE_TBB_PAR_BACKEND
+# if _GLIBCXX_USE_OPENMP_PAR_BACKEND
+#  define _PSTL_PAR_BACKEND_OPENMP
+# elif _GLIBCXX_USE_TBB_PAR_BACKEND
 #  define _PSTL_PAR_BACKEND_TBB
 # else
 #  define _PSTL_PAR_BACKEND_SERIAL
