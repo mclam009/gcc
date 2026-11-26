@@ -2,8 +2,12 @@
 // { dg-additional-options "-fdump-tree-gimple -fdump-tree-optimized" }
 // { dg-additional-options -foffload-options=-fdump-tree-optimized { target { offload_target_nvptx || offload_target_amdgcn } } }
 
+// The offload constructor is '_GLOBAL__off_I_v1', named after the first
+// global object, except with -fPIC (the default on Darwin), where 'v1' only
+// counts as a weak name and the file's name is used: match the prefix.
+
 // { dg-final { scan-tree-dump-times "omp_is_initial_device" 1 "gimple" } }
-// { dg-final { scan-tree-dump-times "_GLOBAL__off_I_v1" 1 "gimple" } }
+// { dg-final { scan-tree-dump-times "_GLOBAL__off_I_" 1 "gimple" } }
 // { dg-final { scan-tree-dump-times "__omp_target_static_init_and_destruction" 2 "gimple" } }
 // { dg-final { scan-tree-dump-times "__attribute__\\(\\(\[^\n\r]*omp declare target nohost" 2 "gimple" } }
 
@@ -14,12 +18,12 @@
 //     Caveat: They are present with -foffload=disable - or offloading
 //     configured but none of the optional offload packages/binaries installed.
 //     But the 'offload_target_any' check cannot distinguish those
-// { dg-final { scan-tree-dump-not "void _GLOBAL__off_I_v1" "optimized" { target { ! offload_target_any } } } }
+// { dg-final { scan-tree-dump-not "void _GLOBAL__off_I_" "optimized" { target { ! offload_target_any } } } }
 // { dg-final { scan-tree-dump-not "__attribute__\\(\\(\[^\n\r]*omp declare target nohost" "optimized" { target { ! offload_target_any } } } }
 
 // (B) With offload configured (and compiling for an offload target)
 //     the symbols are present (missed optimization). Hence: FIXME.
-// { dg-final { scan-tree-dump-times "void _GLOBAL__off_I_v1" 1 "optimized" { target offload_target_any } } }
+// { dg-final { scan-tree-dump-times "void _GLOBAL__off_I_" 1 "optimized" { target offload_target_any } } }
 // { dg-final { scan-tree-dump-times "__attribute__\\(\\(\[^\n\r]*omp declare target nohost" 1 "optimized" { target offload_target_any } } }
 
 
