@@ -936,12 +936,30 @@ gomp_create_target_task (struct gomp_device_descr *devicep,
 	}
     }
 
+  /* A map with iterators (size SIZE_MAX) points to its iterator array, of
+     COUNT (address, size) pairs after COUNT; for GOMP_MAP_POINTER, the
+     addresses are of pointers that the compiler made for the base of the list
+     item.  Both are temporaries of the encountering function, which may have
+     returned when the task runs: the task gets copies of them, as of the
+     firstprivate variables.  */
+  size_t iter_size = 0;
+  for (size_t i = 0; i < mapnum; i++)
+    if (sizes[i] == SIZE_MAX)
+      {
+	uintptr_t count = ((uintptr_t *) hostaddrs[i])[0];
+	iter_size += (1 + 2 * count) * sizeof (uintptr_t);
+	if ((kinds[i] & 0xff) == GOMP_MAP_POINTER)
+	  iter_size += count * sizeof (void *);
+      }
+  if (iter_size)
+    iter_size += __alignof__ (uintptr_t) - 1;
+
   task = gomp_malloc (sizeof (*task) + depend_size
 		      + sizeof (*ttask)
 		      + args_cnt * sizeof (void *)
 		      + mapnum * (sizeof (void *) + sizeof (size_t)
 				  + sizeof (unsigned short))
-		      + tgt_size);
+		      + tgt_size + iter_size);
   gomp_init_task (task, parent, gomp_icv (false));
   task->priority = 0;
   task->kind = GOMP_TASK_WAITING;
@@ -966,6 +984,31 @@ gomp_create_target_task (struct gomp_device_descr *devicep,
   memcpy (ttask->sizes, sizes, mapnum * sizeof (size_t));
   ttask->kinds = (unsigned short *) &ttask->sizes[mapnum];
   memcpy (ttask->kinds, kinds, mapnum * sizeof (unsigned short));
+  if (iter_size)
+    {
+      /* After the firstprivate variables.  */
+      uintptr_t pos = (uintptr_t) &ttask->kinds[mapnum] + tgt_size;
+      pos = (pos + __alignof__ (uintptr_t) - 1)
+	    & ~(uintptr_t) (__alignof__ (uintptr_t) - 1);
+      uintptr_t *iter = (uintptr_t *) pos;
+      for (size_t i = 0; i < mapnum; i++)
+	if (sizes[i] == SIZE_MAX)
+	  {
+	    uintptr_t *src = (uintptr_t *) hostaddrs[i];
+	    uintptr_t count = src[0];
+	    memcpy (iter, src, (1 + 2 * count) * sizeof (uintptr_t));
+	    ttask->hostaddrs[i] = iter;
+	    uintptr_t *pairs = iter + 1;
+	    iter += 1 + 2 * count;
+	    if ((kinds[i] & 0xff) == GOMP_MAP_POINTER)
+	      for (uintptr_t j = 0; j < count; j++)
+		{
+		  void **ptr = (void **) iter++;
+		  *ptr = *(void **) pairs[2 * j];
+		  pairs[2 * j] = (uintptr_t) ptr;
+		}
+	  }
+    }
   if (tgt_align)
     {
       char *tgt = (char *) &ttask->kinds[mapnum];
