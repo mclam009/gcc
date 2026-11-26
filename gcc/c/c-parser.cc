@@ -17000,6 +17000,7 @@ c_parser_omp_variable_list (c_parser *parser,
 	    case OMP_CLAUSE_IN_REDUCTION:
 	    case OMP_CLAUSE_TASK_REDUCTION:
 	    case OMP_CLAUSE_HAS_DEVICE_ADDR:
+	    case OMP_CLAUSE_USE_DEVICE_ADDR:
 	      array_section_p = false;
 	      dims.truncate (0);
 	      while (c_parser_next_token_is (parser, CPP_OPEN_SQUARE))

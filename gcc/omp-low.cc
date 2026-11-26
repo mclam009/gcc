@@ -13902,6 +13902,13 @@ lower_omp_target (gimple_stmt_iterator *gsi_p, omp_context *ctx)
 		    var = fold_convert (TREE_TYPE (x), var);
 		  }
 	      }
+	    /* For an array section, look up the device address of its first
+	       element; the receiver subtracts the offset again.  */
+	    if ((OMP_CLAUSE_CODE (c) == OMP_CLAUSE_USE_DEVICE_PTR
+		 || OMP_CLAUSE_CODE (c) == OMP_CLAUSE_USE_DEVICE_ADDR)
+		&& OMP_CLAUSE_USE_DEVICE_BIAS (c))
+	      var = fold_build_pointer_plus (var,
+					     OMP_CLAUSE_USE_DEVICE_BIAS (c));
 	    tree present;
 	    present = omp_check_optional_argument (ovar, true);
 	    if (present)
@@ -14227,6 +14234,16 @@ lower_omp_target (gimple_stmt_iterator *gsi_p, omp_context *ctx)
 		  }
 		x = build_receiver_ref (var, false, ctx);
 	      }
+	    /* X is the device address of an array section's first element:
+	       subtract the offset to get that of the array, or the value of
+	       the pointer.  */
+	    if ((OMP_CLAUSE_CODE (c) == OMP_CLAUSE_USE_DEVICE_PTR
+		 || OMP_CLAUSE_CODE (c) == OMP_CLAUSE_USE_DEVICE_ADDR)
+		&& OMP_CLAUSE_USE_DEVICE_BIAS (c))
+	      x = fold_build_pointer_plus (x,
+					   fold_build1 (NEGATE_EXPR, sizetype,
+							OMP_CLAUSE_USE_DEVICE_BIAS
+							  (c)));
 
 	    if (is_array_data)
 	      {

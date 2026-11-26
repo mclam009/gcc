@@ -1958,6 +1958,16 @@ class auto_suppress_location_wrappers
 #define OMP_CLAUSE_USE_DEVICE_PTR_IF_PRESENT(NODE) \
   (OMP_CLAUSE_SUBCODE_CHECK (NODE, OMP_CLAUSE_USE_DEVICE_PTR)->base.public_flag)
 
+/* For an OMP_CLAUSE_USE_DEVICE_PTR or OMP_CLAUSE_USE_DEVICE_ADDR that the
+   C or C++ front end made from an array section: the offset in bytes of the
+   first element of the section from the address of the array or from the
+   value of the pointer, if it is not zero; otherwise NULL_TREE.  The device
+   address is looked up for that element.  */
+#define OMP_CLAUSE_USE_DEVICE_BIAS(NODE) \
+  OMP_CLAUSE_OPERAND (OMP_CLAUSE_RANGE_CHECK (OMP_CLAUSE_CHECK (NODE),	\
+					      OMP_CLAUSE_USE_DEVICE_PTR,	\
+					      OMP_CLAUSE_USE_DEVICE_ADDR), 1)
+
 #define OMP_CLAUSE_PROC_BIND_KIND(NODE) \
   (OMP_CLAUSE_SUBCODE_CHECK (NODE, OMP_CLAUSE_PROC_BIND)->omp_clause.subcode.proc_bind_kind)
 
