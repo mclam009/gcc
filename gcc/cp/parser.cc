@@ -41725,6 +41725,7 @@ cp_parser_omp_var_list_no_open (cp_parser *parser, enum omp_clause_code kind,
 	    case OMP_CLAUSE_IN_REDUCTION:
 	    case OMP_CLAUSE_TASK_REDUCTION:
 	    case OMP_CLAUSE_HAS_DEVICE_ADDR:
+	    case OMP_CLAUSE_USE_DEVICE_ADDR:
 	      array_section_p = false;
 	      dims.truncate (0);
 	      while (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_SQUARE))

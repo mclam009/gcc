@@ -605,6 +605,15 @@ dump_omp_clause (pretty_printer *pp, tree clause, int spc, dump_flags_t flags)
 	pp_string (pp, modifier);
       dump_generic_node (pp, OMP_CLAUSE_DECL (clause),
 			 spc, flags, false);
+      if ((OMP_CLAUSE_CODE (clause) == OMP_CLAUSE_USE_DEVICE_PTR
+	   || OMP_CLAUSE_CODE (clause) == OMP_CLAUSE_USE_DEVICE_ADDR)
+	  && OMP_CLAUSE_USE_DEVICE_BIAS (clause))
+	{
+	  pp_string (pp, " [bias: ");
+	  dump_generic_node (pp, OMP_CLAUSE_USE_DEVICE_BIAS (clause),
+			     spc, flags, false);
+	  pp_right_bracket (pp);
+	}
       pp_right_paren (pp);
       break;
 
