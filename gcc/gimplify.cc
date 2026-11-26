@@ -10329,6 +10329,21 @@ enter_omp_iterator_loop_context_1 (tree iterator, gimple_seq *loops_seq_p)
   return NULL;
 }
 
+/* Return true if clause C has OpenMP iterators, whose loops have been built,
+   without iterations.  The iteration count is a constant (the loops of other
+   counts are not built), and the array of the expanded values holds it and
+   two values for each iteration.  */
+
+static bool
+omp_iterators_no_iterations_p (tree c)
+{
+  if (!OMP_CLAUSE_HAS_ITERATORS (c))
+    return false;
+  tree elems = TREE_VEC_ELT (OMP_CLAUSE_ITERATORS (c), 7);
+  tree max = TYPE_MAX_VALUE (TYPE_DOMAIN (TREE_TYPE (elems)));
+  return integer_onep (max);
+}
+
 /* Enter the Gimplification context in LOOPS_SEQ_P for the iterator loop
    associated with OpenMP clause C.  Returns the gimple_seq for the loop body
    if C has OpenMP iterators, or ALT_SEQ_P if not.  */
@@ -15977,6 +15992,56 @@ gimplify_adjust_omp_clauses (gimple_seq *pre_p, gimple_seq body, tree *list_p,
 			      != GOMP_MAP_ATTACH_ZERO_LENGTH_ARRAY_SECTION));
 	      OMP_CLAUSE_SIZE (c) = DECL_P (decl) ? DECL_SIZE_UNIT (decl)
 				    : TYPE_SIZE_UNIT (TREE_TYPE (decl));
+	    }
+	  /* A target region reaches the base variable of a list item with
+	     iterators through a pointer that each iteration assigns: the one
+	     that holds the address of an array (GOMP_MAP_POINTER), or the
+	     firstprivate pointer of a pointer or an array, or reference of a
+	     reference, which the region computes from the address of the
+	     section and the bias.  Without iterations the region gets a null
+	     address for the section and nothing for the map with iterators,
+	     but it may still use the variable: take these maps out of the
+	     loops, with the bias of 0 for the pointer of an array, and for a
+	     firstprivate pointer or reference the one that gives the variable
+	     itself from the null address.  The bias may use only some of the
+	     iterators of the section (the first map of the group), so a
+	     firstprivate pointer or reference is taken out if the section has
+	     no iterations, whatever its own loops have.  */
+	  if (code == OMP_TARGET && DECL_P (decl))
+	    {
+	      tree type = TREE_TYPE (decl);
+	      if (OMP_CLAUSE_MAP_KIND (c) == GOMP_MAP_POINTER
+		  && TREE_CODE (type) == ARRAY_TYPE
+		  && omp_iterators_no_iterations_p (c))
+		{
+		  OMP_CLAUSE_ITERATORS (c) = NULL_TREE;
+		  OMP_CLAUSE_SIZE (c) = size_zero_node;
+		}
+	      else if ((OMP_CLAUSE_MAP_KIND (c) == GOMP_MAP_FIRSTPRIVATE_POINTER
+			|| (OMP_CLAUSE_MAP_KIND (c)
+			    == GOMP_MAP_FIRSTPRIVATE_REFERENCE))
+		       && (omp_iterators_no_iterations_p (c)
+			   || omp_iterators_no_iterations_p (*grp_start_p)))
+		{
+		  /* The value of the pointer: the address of an array, the
+		     pointer that a reference refers to, or the value of a
+		     pointer or of a reference to an array.  */
+		  tree base = NULL_TREE;
+		  if (TREE_CODE (type) == ARRAY_TYPE)
+		    base = build_fold_addr_expr (decl);
+		  else if (TREE_CODE (type) == REFERENCE_TYPE
+			   && TREE_CODE (TREE_TYPE (type)) == POINTER_TYPE)
+		    base = build_fold_indirect_ref (decl);
+		  else if (POINTER_TYPE_P (type))
+		    base = decl;
+		  if (base)
+		    {
+		      OMP_CLAUSE_ITERATORS (c) = NULL_TREE;
+		      OMP_CLAUSE_SIZE (c)
+			= fold_build1 (NEGATE_EXPR, sizetype,
+				       fold_convert (sizetype, base));
+		    }
+		}
 	    }
 	  gimplify_omp_ctxp = ctx->outer_context;
 	  gimple_seq *seq_p;

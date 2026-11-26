@@ -312,6 +312,12 @@ enum gomp_map_kind
 /* GOMP_target{_ext,update_ext,enter_exit_data} flags argument.  */
 #define GOMP_TARGET_FLAG_NOWAIT		(1 << 0)
 #define GOMP_TARGET_FLAG_EXIT_DATA	(1 << 1)
+/* Set by the compiler: libgomp takes the entries of size SIZE_MAX of the
+   table for maps with iterators, whose host addresses are their iterator
+   arrays, only in a call with this flag.  In one without it (a program of
+   GCC 16.2 or earlier) such an entry can also be a pointer whose bias is -1.
+   Bit 30, clear of the low bits that later flags take.  */
+#define GOMP_TARGET_FLAG_ITERATOR_MAPS	(1U << 30)
 /* Internal to libgomp.  */
 #define GOMP_TARGET_FLAG_UPDATE		(1U << 31)
 

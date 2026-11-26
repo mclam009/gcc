@@ -10531,6 +10531,7 @@ expand_omp_target (struct omp_region *region)
     case BUILT_IN_GOMP_TARGET:
     case BUILT_IN_GOMP_TARGET_UPDATE:
     case BUILT_IN_GOMP_TARGET_ENTER_EXIT_DATA:
+      flags_i |= GOMP_TARGET_FLAG_ITERATOR_MAPS;
       args.quick_push (build_int_cst (unsigned_type_node, flags_i));
       c = omp_find_clause (clauses, OMP_CLAUSE_DEPEND);
       if (c)
