@@ -318,6 +318,15 @@ proc libstdc++_init { testfile } {
 	set cxxldflags [exec sh $flags_file --cxxldflags]
 	set cc [exec sh $flags_file --build-cc]
 	set includes [exec sh $flags_file --build-includes]
+	# A libgomp built next to this libstdc++ has not been installed: the
+	# tests that use -fopenmp (the OpenMP backend of the parallel
+	# algorithms) find its omp.h, spec file and library through these.  They
+	# are in the includes, not in the cxxflags, which check_v3_target_parallel_mode
+	# reads.
+	if { ${v3-libgomp} == 1 } {
+	    set libgompbld [file dirname $libgompdir]
+	    append includes " -I${libgompbld} -B${libgompbld} -B${libgompdir} -L${libgompdir}"
+	}
     }
     append cxxflags " "
     append cxxflags [getenv CXXFLAGS]
@@ -1577,6 +1586,72 @@ proc check_effective_target_tbb_backend { } {
         }
         verbose "check_et_tbb_backend: `0'" 2
         return 0
+    }]
+}
+
+# Return 1 if a program that uses OpenMP links with -fopenmp (omp.h and
+# libgomp are found, built next to this library or installed), 0 otherwise.
+proc check_effective_target_openmp_runtime { } {
+    return [check_v3_target_prop_cached et_openmp_runtime {
+	set src openmp_runtime[pid].cc
+	set exe openmp_runtime[pid].x
+
+	set f [open $src "w"]
+	puts $f "#include <omp.h>"
+	puts $f "int main ()"
+	puts $f "{"
+	puts $f "  return omp_get_max_threads () > 0 ? 0 : 1;"
+	puts $f "}"
+	close $f
+
+	set lines [v3_target_compile $src $exe executable "additional_flags=-fopenmp"]
+	file delete $src
+	# The link succeeded if it wrote the program: the linker may warn (on
+	# Darwin about an rpath given twice, when the build directory is reached
+	# through a symbolic link), which the tests prune but this check sees.
+	set linked [file exists $exe]
+	file delete $exe
+
+	if $linked {
+	    verbose "check_et_openmp_runtime: `1'" 2
+	    return 1
+	}
+	verbose "check_et_openmp_runtime: `0': $lines" 2
+	return 0
+    }]
+}
+
+# Return 1 if the OpenMP parallel backend can be used: OpenMP programs link
+# (openmp_runtime), and -fopenmp -D_GLIBCXX_USE_OPENMP_PAR_BACKEND=1 selects
+# the backend in <execution>, 0 otherwise.  Without the backend in the
+# headers, the tests that require it would test another backend and pass.
+proc check_effective_target_openmp_backend { } {
+    if { ![check_effective_target_openmp_runtime] } {
+	return 0
+    }
+    return [check_v3_target_prop_cached et_openmp_backend {
+	set src openmp_backend[pid].cc
+	set out openmp_backend[pid].ii
+
+	set f [open $src "w"]
+	puts $f "#include <execution>"
+	puts $f "#ifndef _PSTL_PAR_BACKEND_OPENMP"
+	puts $f "# error the OpenMP backend is not selected"
+	puts $f "#endif"
+	close $f
+
+	set opts [list additional_flags=-std=gnu++17 additional_flags=-fopenmp \
+		      additional_flags=-D_GLIBCXX_USE_OPENMP_PAR_BACKEND=1]
+	set lines [v3_target_compile $src $out preprocess $opts]
+	file delete $src
+	file delete $out
+
+	if { ![regexp {error} $lines] } {
+	    verbose "check_et_openmp_backend: `1'" 2
+	    return 1
+	}
+	verbose "check_et_openmp_backend: `0': $lines" 2
+	return 0
     }]
 }
 

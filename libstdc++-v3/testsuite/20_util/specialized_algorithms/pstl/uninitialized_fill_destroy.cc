@@ -35,6 +35,11 @@ struct test_uninitialized_fill_destroy
     operator()(Policy&& exec, Iterator first, Iterator last, const T& in, std::size_t n, std::false_type)
     {
         using namespace std;
+        // The elements are constructed, by new T[n] or by the call for the
+        // previous policy: destroy them first, and construct them again at the
+        // end, as unique_ptr<T[]> destroys them (each would be destroyed twice
+        // otherwise, a double free for Wrapper<std::string>).
+        destroy_n(exec, first, n);
         {
             T::SetCount(0);
             uninitialized_fill(exec, first, last, in);
@@ -52,6 +57,7 @@ struct test_uninitialized_fill_destroy
             destroy_n(exec, first, n);
             EXPECT_TRUE(T::Count() == 0, "wrong work of destroy_n");
         }
+        uninitialized_fill_n(exec, first, n, in);
     }
     template <typename Policy, typename Iterator, typename T>
     void
