@@ -54971,14 +54971,15 @@ cp_parser_omp_metadirective (cp_parser *parser, cp_token *pragma_tok,
   cp_parser_skip_to_pragma_eol (parser, pragma_tok);
 
   /* If only one selector matches and it evaluates to 'omp nothing', no need to
-     proceed.  */
-  if (ctxs.length () == 1)
+     proceed.  The remaining candidate is either the 'otherwise' clause (a null
+     selector) or a 'when' clause; any other directive must still be
+     parsed.  */
+  if (ctxs.length () == 1
+      && cp_parser_pragma_kind (&directive_tokens[0]) == PRAGMA_OMP_NOTHING)
     {
       tree ctx = ctxs[0];
       if (ctx == NULL_TREE
-	  || (omp_context_selector_matches (ctx, NULL_TREE, false) == 1
-	      && cp_parser_pragma_kind (&directive_tokens[0])
-		   == PRAGMA_OMP_NOTHING))
+	  || omp_context_selector_matches (ctx, NULL_TREE, false) == 1)
 	return;
     }
 
