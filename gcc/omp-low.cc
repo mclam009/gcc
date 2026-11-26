@@ -12771,6 +12771,110 @@ lower_omp_map_iterator_size (tree size, tree c, gomp_target *stmt)
   return size_int (SIZE_MAX);
 }
 
+/* Return true if the size of a map entry of kind KIND is the bias of a
+   pointer, which may have any value.  */
+
+static bool
+omp_map_size_is_bias_p (enum gomp_map_kind kind)
+{
+  switch (kind)
+    {
+    case GOMP_MAP_POINTER:
+    case GOMP_MAP_ALWAYS_POINTER:
+    case GOMP_MAP_ATTACH:
+    case GOMP_MAP_DETACH:
+    case GOMP_MAP_ATTACH_ZERO_LENGTH_ARRAY_SECTION:
+    case GOMP_MAP_POINTER_TO_ZERO_LENGTH_ARRAY_SECTION:
+      return true;
+    default:
+      return false;
+    }
+}
+
+/* The GOMP_MAP_POINTER entry of a map of the array VAR (an array of pointers
+   in 'x[2][:1]') holds the address of a pointer that holds the address of
+   VAR.  On a target construct with nowait, return true if that pointer can
+   be static: VAR has static storage, so its address is a constant.  */
+
+static bool
+omp_array_address_static_p (tree var)
+{
+  return (VAR_P (var)
+	  && is_global_var (var)
+	  && !DECL_THREAD_LOCAL_P (var)
+	  && !DECL_HAS_VALUE_EXPR_P (var));
+}
+
+/* Likewise, return true if a temporary of the encountering function for that
+   pointer lives as long as VAR: VAR is an automatic variable of that function
+   (the variables of an enclosing region's data, of a closure or of an
+   enclosing function's frame are reached through value expressions).  A
+   deferred target task cannot outlive VAR, which is shared in it.  */
+
+static bool
+omp_array_in_encountering_frame_p (tree var)
+{
+  return (VAR_P (var)
+	  && !is_global_var (var)
+	  && !DECL_HAS_VALUE_EXPR_P (var));
+}
+
+/* libgomp takes an OpenMP map entry of size SIZE_MAX for a map with
+   iterators, whose host address is its iterator array: the number of
+   iterations, then the host address and the size of each.  Make the entry of
+   the map clause C, which has no iterators, a map with iterators of one
+   iteration: store in the sender field X the address of a new iterator array
+   that holds the host address that X held and SIZE, and return SIZE_MAX, the
+   new size of the entry.  If ONLY_IF_MAX, do so only if SIZE is SIZE_MAX at
+   run time (a bias of -1, which would be taken for the mark of an iterator
+   array), and return SIZE, which is then the new size already.  The
+   statements go to ILIST.  */
+
+static tree
+lower_omp_map_single_iterator (tree c, tree x, tree size, bool only_if_max,
+			       gimple_seq *ilist)
+{
+  location_t loc = OMP_CLAUSE_LOCATION (c);
+  tree max = build_all_ones_cst (size_type_node);
+  tree end_label = NULL_TREE;
+
+  if (only_if_max && !integer_all_onesp (size))
+    {
+      gimple_seq seq = NULL;
+      tree val = force_gimple_operand (unshare_expr (size), &seq, true,
+				       NULL_TREE);
+      gimple_seq_add_seq (ilist, seq);
+      tree then_label = create_artificial_label (loc);
+      end_label = create_artificial_label (loc);
+      gimple_seq_add_stmt (ilist, gimple_build_cond (EQ_EXPR, val, max,
+						     then_label, end_label));
+      gimple_seq_add_stmt (ilist, gimple_build_label (then_label));
+    }
+
+  tree type = build_array_type (ptr_type_node,
+				build_index_type (size_int (2)));
+  tree elems = create_tmp_var (type, "omp_iter_data");
+  mark_addressable (elems);
+  tree elem = build4 (ARRAY_REF, ptr_type_node, elems, size_int (0),
+		      NULL_TREE, NULL_TREE);
+  gimplify_assign (elem, build_int_cst (ptr_type_node, 1), ilist);
+  elem = build4 (ARRAY_REF, ptr_type_node, elems, size_int (1), NULL_TREE,
+		 NULL_TREE);
+  gimplify_assign (elem, fold_convert (ptr_type_node, unshare_expr (x)),
+		   ilist);
+  elem = build4 (ARRAY_REF, ptr_type_node, elems, size_int (2), NULL_TREE,
+		 NULL_TREE);
+  gimplify_assign (elem, fold_convert (ptr_type_node, unshare_expr (size)),
+		   ilist);
+  gimplify_assign (unshare_expr (x),
+		   fold_convert (TREE_TYPE (x), build_fold_addr_expr (elems)),
+		   ilist);
+
+  if (end_label)
+    gimple_seq_add_stmt (ilist, gimple_build_label (end_label));
+  return only_if_max ? size : max;
+}
+
 /* Lower the GIMPLE_OMP_TARGET in the current statement
    in GSI_P.  CTX holds context information for the directive.  */
 
@@ -13350,6 +13454,7 @@ lower_omp_target (gimple_stmt_iterator *gsi_p, omp_context *ctx)
 	  {
 	    tree ovar, nc, s, purpose, var, x, type;
 	    unsigned int talign;
+	    bool pointer_temp_p;
 
 	  default:
 	    break;
@@ -13469,6 +13574,7 @@ lower_omp_target (gimple_stmt_iterator *gsi_p, omp_context *ctx)
 	      talign = DECL_ALIGN_UNIT (ovar);
 
 	    var = NULL_TREE;
+	    pointer_temp_p = false;
 	    if (nc)
 	      {
 		if (in_reduction_clauses
@@ -13520,9 +13626,35 @@ lower_omp_target (gimple_stmt_iterator *gsi_p, omp_context *ctx)
 		    tree avar = build_fold_addr_expr (var);
 		    if (!OMP_CLAUSE_ITERATORS (c))
 		      {
-			tree tmp = create_tmp_var (TREE_TYPE (TREE_TYPE (x)));
+			/* A deferred target task (nowait) may outlive the
+			   encountering function.  libgomp gives the task a
+			   copy of this pointer only in a map with iterators,
+			   which the libgomp of GCC 16.2 does not expand for
+			   the host fallback: make the pointer static if it
+			   can be, and pass it as a map with iterators of one
+			   iteration (below) only if its temporary may die
+			   before the array does.  */
+			bool static_p
+			  = (omp_find_clause (gimple_omp_target_clauses (stmt),
+					      OMP_CLAUSE_NOWAIT)
+			     && omp_array_address_static_p (var));
+			tree tmp = create_tmp_var (TREE_TYPE (TREE_TYPE (x)),
+						   static_p ? ".omp_array_addr"
+						   : NULL);
 			mark_addressable (tmp);
-			gimplify_assign (tmp, avar, &ilist);
+			if (static_p)
+			  {
+			    DECL_NAMELESS (tmp) = 1;
+			    TREE_STATIC (tmp) = 1;
+			    DECL_INITIAL (tmp)
+			      = fold_convert (TREE_TYPE (tmp), avar);
+			  }
+			else
+			  {
+			    gimplify_assign (tmp, avar, &ilist);
+			    pointer_temp_p
+			      = !omp_array_in_encountering_frame_p (var);
+			  }
 			avar = tmp;
 		      }
 		    talign = TYPE_ALIGN_UNIT (TREE_TYPE (TREE_TYPE (x)));
@@ -13613,6 +13745,26 @@ lower_omp_target (gimple_stmt_iterator *gsi_p, omp_context *ctx)
 	      s = TYPE_SIZE_UNIT (TREE_TYPE (ovar));
 	    s = fold_convert (size_type_node, s);
 	    s = lower_omp_map_iterator_size (s, c, stmt);
+	    if (OMP_CLAUSE_CODE (c) == OMP_CLAUSE_MAP
+		&& !OMP_CLAUSE_HAS_ITERATORS (c)
+		&& !is_gimple_omp_oacc (stmt)
+		&& omp_map_size_is_bias_p (OMP_CLAUSE_MAP_KIND (c)))
+	      {
+		/* The size is the bias of the pointer.  With POINTER_TEMP_P,
+		   the host address is that of a temporary of the encountering
+		   function, which a deferred target task (nowait) may outlive
+		   while the array lives: for a map with iterators,
+		   gomp_create_target_task gives the task a copy of it.
+		   Otherwise, a bias of -1 is SIZE_MAX, the size that marks a
+		   map with iterators.  */
+		x = build_sender_ref (nc ? nc : c, ctx);
+		if (pointer_temp_p
+		    && omp_find_clause (gimple_omp_target_clauses (stmt),
+					OMP_CLAUSE_NOWAIT))
+		  s = lower_omp_map_single_iterator (c, x, s, false, &ilist);
+		else if (!poly_int_tree_p (s) || integer_all_onesp (s))
+		  s = lower_omp_map_single_iterator (c, x, s, true, &ilist);
+	      }
 	    purpose = size_int (map_idx++);
 	    CONSTRUCTOR_APPEND_ELT (vsize, purpose, s);
 	    if (TREE_CODE (s) != INTEGER_CST)
