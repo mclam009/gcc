@@ -13824,6 +13824,8 @@ gimplify_scan_omp_clauses (tree *list_p, gimple_seq *pre_p,
       || code == OACC_UPDATE
       || code == OACC_DECLARE)
     {
+      if (!(region_type & ORT_ACC))
+	*list_p = omp_remove_duplicate_maps (*list_p, false);
       groups = omp_gather_mapping_groups (list_p);
 
       if (groups)
@@ -14575,6 +14577,22 @@ gimplify_scan_omp_clauses (tree *list_p, gimple_seq *pre_p,
 	case OMP_CLAUSE_USE_DEVICE_PTR:
 	case OMP_CLAUSE_USE_DEVICE_ADDR:
 	  flags = GOVD_EXPLICIT;
+	  /* The offset of an array section is used before the construct, to
+	     look up the device address, and in its body, to subtract it.  */
+	  if (OMP_CLAUSE_USE_DEVICE_BIAS (c)
+	      && TREE_CODE (OMP_CLAUSE_USE_DEVICE_BIAS (c)) != INTEGER_CST)
+	    {
+	      if (gimplify_expr (&OMP_CLAUSE_USE_DEVICE_BIAS (c), pre_p, NULL,
+				 is_gimple_val, fb_rvalue) == GS_ERROR)
+		{
+		  remove = true;
+		  break;
+		}
+	      if (TREE_CODE (OMP_CLAUSE_USE_DEVICE_BIAS (c)) != INTEGER_CST)
+		OMP_CLAUSE_USE_DEVICE_BIAS (c)
+		  = get_initialized_tmp_var (OMP_CLAUSE_USE_DEVICE_BIAS (c),
+					     pre_p, NULL, false);
+	    }
 	  goto do_add;
 
 	case OMP_CLAUSE_HAS_DEVICE_ADDR:

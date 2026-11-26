@@ -318,6 +318,15 @@ proc libstdc++_init { testfile } {
 	set cxxldflags [exec sh $flags_file --cxxldflags]
 	set cc [exec sh $flags_file --build-cc]
 	set includes [exec sh $flags_file --build-includes]
+	# A libgomp built next to this libstdc++ has not been installed: the
+	# tests that use -fopenmp (the OpenMP backend of the parallel
+	# algorithms) find its omp.h, spec file and library through these.  They
+	# are in the includes, not in the cxxflags, which check_v3_target_parallel_mode
+	# reads.
+	if { ${v3-libgomp} == 1 } {
+	    set libgompbld [file dirname $libgompdir]
+	    append includes " -I${libgompbld} -B${libgompbld} -B${libgompdir} -L${libgompdir}"
+	}
     }
     append cxxflags " "
     append cxxflags [getenv CXXFLAGS]

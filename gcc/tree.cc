@@ -319,8 +319,8 @@ unsigned const char omp_clause_num_ops[] =
   1, /* OMP_CLAUSE_ENTER  */
   1, /* OMP_CLAUSE_LINK  */
   1, /* OMP_CLAUSE_DETACH  */
-  1, /* OMP_CLAUSE_USE_DEVICE_PTR  */
-  1, /* OMP_CLAUSE_USE_DEVICE_ADDR  */
+  2, /* OMP_CLAUSE_USE_DEVICE_PTR  */
+  2, /* OMP_CLAUSE_USE_DEVICE_ADDR  */
   1, /* OMP_CLAUSE_IS_DEVICE_PTR  */
   1, /* OMP_CLAUSE_INCLUSIVE  */
   1, /* OMP_CLAUSE_EXCLUSIVE  */

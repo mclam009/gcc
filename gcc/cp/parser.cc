@@ -41919,6 +41919,7 @@ cp_parser_omp_var_list_no_open (cp_parser *parser, enum omp_clause_code kind,
 	    case OMP_CLAUSE_IN_REDUCTION:
 	    case OMP_CLAUSE_TASK_REDUCTION:
 	    case OMP_CLAUSE_HAS_DEVICE_ADDR:
+	    case OMP_CLAUSE_USE_DEVICE_ADDR:
 	      array_section_p = false;
 	      dims.truncate (0);
 	      while (cp_lexer_next_token_is (parser->lexer, CPP_OPEN_SQUARE))
@@ -55165,14 +55166,15 @@ cp_parser_omp_metadirective (cp_parser *parser, cp_token *pragma_tok,
   cp_parser_skip_to_pragma_eol (parser, pragma_tok);
 
   /* If only one selector matches and it evaluates to 'omp nothing', no need to
-     proceed.  */
-  if (ctxs.length () == 1)
+     proceed.  The remaining candidate is either the 'otherwise' clause (a null
+     selector) or a 'when' clause; any other directive must still be
+     parsed.  */
+  if (ctxs.length () == 1
+      && cp_parser_pragma_kind (&directive_tokens[0]) == PRAGMA_OMP_NOTHING)
     {
       tree ctx = ctxs[0];
       if (ctx == NULL_TREE
-	  || (omp_context_selector_matches (ctx, NULL_TREE, false) == 1
-	      && cp_parser_pragma_kind (&directive_tokens[0])
-		   == PRAGMA_OMP_NOTHING))
+	  || omp_context_selector_matches (ctx, NULL_TREE, false) == 1)
 	return;
     }
 

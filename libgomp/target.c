@@ -3054,13 +3054,34 @@ gomp_unload_device (struct gomp_device_descr *devicep)
     }
 }
 
-/* Host fallback for GOMP_target{,_ext} routines.  */
+/* Host fallback for GOMP_target{,_ext} routines.  HOSTADDRS is the target
+   variables table as the compiler laid it out, MAPNUM entries with sizes
+   SIZES.  */
 
 static void
-gomp_target_fallback (void (*fn) (void *), void **hostaddrs,
-		      struct gomp_device_descr *devicep, void **args)
+gomp_target_fallback (void (*fn) (void *), size_t mapnum, void **hostaddrs,
+		      size_t *sizes, struct gomp_device_descr *devicep,
+		      void **args)
 {
   struct gomp_thread old_thr, *thr = gomp_thread ();
+
+  /* A map with iterators has one entry in the table, whose host address is
+     its iterator array (and whose size is SIZE_MAX).  For a device,
+     gomp_map_vars_internal fills such an entry from the first map that the
+     iterator expands to; give the host fallback the host address of that same
+     map, not the iterator array.  */
+  void **fn_hostaddrs = hostaddrs;
+  for (size_t i = 0; i < mapnum; i++)
+    if (sizes[i] == SIZE_MAX)
+      {
+	if (fn_hostaddrs == hostaddrs)
+	  {
+	    fn_hostaddrs = (void **) gomp_alloca (mapnum * sizeof (void *));
+	    memcpy (fn_hostaddrs, hostaddrs, mapnum * sizeof (void *));
+	  }
+	uintptr_t *iterator_array = (uintptr_t *) hostaddrs[i];
+	fn_hostaddrs[i] = iterator_array[0] ? (void *) iterator_array[1] : NULL;
+      }
 
   if (gomp_target_offload_var == GOMP_TARGET_OFFLOAD_MANDATORY
       && devicep != NULL)
@@ -3093,7 +3114,7 @@ gomp_target_fallback (void (*fn) (void *), void **hostaddrs,
 	break;
       }
 
-  fn (hostaddrs);
+  fn (fn_hostaddrs);
   gomp_free_thread (thr);
   *thr = old_thr;
 }
@@ -3198,7 +3219,7 @@ GOMP_target (int device, void (*fn) (void *), const void *unused,
       /* All shared memory devices should use the GOMP_target_ext function.  */
       || devicep->capabilities & GOMP_OFFLOAD_CAP_SHARED_MEM
       || !(fn_addr = gomp_get_target_fn_addr (devicep, fn)))
-    return gomp_target_fallback (fn, hostaddrs, devicep, NULL);
+    return gomp_target_fallback (fn, mapnum, hostaddrs, sizes, devicep, NULL);
 
   htab_t refcount_set = htab_create (mapnum);
   struct target_mem_desc *tgt_vars
@@ -3517,7 +3538,7 @@ GOMP_target_ext (int device, void (*fn) (void *), size_t mapnum,
 				      tgt_align, tgt_size);
 	    }
 	}
-      gomp_target_fallback (fn, hostaddrs, devicep, new_args);
+      gomp_target_fallback (fn, mapnum, hostaddrs, sizes, devicep, new_args);
       return;
     }
 
@@ -4557,8 +4578,8 @@ gomp_target_task_fn (void *data)
 	  || (devicep->can_run_func && !devicep->can_run_func (fn_addr)))
 	{
 	  ttask->state = GOMP_TARGET_TASK_FALLBACK;
-	  gomp_target_fallback (ttask->fn, ttask->hostaddrs, devicep,
-				ttask->args);
+	  gomp_target_fallback (ttask->fn, ttask->mapnum, ttask->hostaddrs,
+				ttask->sizes, devicep, ttask->args);
 	  return false;
 	}
 

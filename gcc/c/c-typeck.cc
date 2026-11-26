@@ -16234,9 +16234,15 @@ handle_omp_array_sections (tree &c, enum c_omp_region_type ort)
 	    low_bound = integer_zero_node;
 	  if (!maybe_zero_len && i > first_non_one)
 	    {
-	      if (integer_nonzerop (low_bound))
+	      /* The list items of use_device_addr need not be contiguous
+		 (OpenMP 5.2, 5.4.10): only the address of their first element
+		 is used.  */
+	      bool need_contiguous
+		= OMP_CLAUSE_CODE (c) != OMP_CLAUSE_USE_DEVICE_ADDR;
+	      if (need_contiguous && integer_nonzerop (low_bound))
 		goto do_warn_noncontiguous;
-	      if (length != NULL_TREE
+	      if (need_contiguous
+		  && length != NULL_TREE
 		  && TREE_CODE (length) == INTEGER_CST
 		  && TYPE_DOMAIN (types[i])
 		  && TYPE_MAX_VALUE (TYPE_DOMAIN (types[i]))
@@ -16368,7 +16374,8 @@ handle_omp_array_sections (tree &c, enum c_omp_region_type ort)
 	}
       first = c_fully_fold (first, false, NULL);
       OMP_CLAUSE_DECL (c) = first;
-      if (OMP_CLAUSE_CODE (c) == OMP_CLAUSE_HAS_DEVICE_ADDR)
+      if (OMP_CLAUSE_CODE (c) == OMP_CLAUSE_HAS_DEVICE_ADDR
+	  || OMP_CLAUSE_CODE (c) == OMP_CLAUSE_USE_DEVICE_ADDR)
 	return false;
       /* Don't set OMP_CLAUSE_SIZE for bare attach/detach clauses.  */
       if (OMP_CLAUSE_CODE (c) != OMP_CLAUSE_MAP
@@ -16412,6 +16419,60 @@ handle_omp_array_sections (tree &c, enum c_omp_region_type ort)
 	  return false;
 	}
     }
+  return false;
+}
+
+/* Handle an array section in the use_device_addr clause C.  Since OpenMP 5.0
+   the list items of use_device_addr may be array sections, whose base
+   expression must be a variable (OpenMP 5.2, 5.4.10): references to an array
+   in the structured block then refer to its device copy, as for
+   use_device_addr of the array, and a pointer base is converted to the device
+   address of the storage that it points to, as by use_device_ptr.  The device
+   address is looked up for the first element of the section, whose offset
+   from the array or from the value of the pointer is stored in
+   OMP_CLAUSE_USE_DEVICE_BIAS.  Returns true if C is to be removed.  */
+
+static bool
+c_omp_use_device_addr_array_section (tree c, enum c_omp_region_type ort)
+{
+  tree base = OMP_CLAUSE_DECL (c);
+  unsigned int dims = 0;
+  for (; TREE_CODE (base) == OMP_ARRAY_SECTION;
+       base = TREE_OPERAND (base, 0))
+    dims++;
+  if (base == error_mark_node)
+    return true;
+  bool var_p = VAR_P (base) || TREE_CODE (base) == PARM_DECL;
+  /* The base expression of p[i][0:n], where p is an array of pointers or a
+     pointer to a pointer, is p[i]: only the first dimension may be one of a
+     pointer.  */
+  tree type = var_p ? TREE_TYPE (base) : NULL_TREE;
+  for (unsigned int i = 0; i < dims && type; i++, type = TREE_TYPE (type))
+    if (i > 0 && TREE_CODE (type) == POINTER_TYPE)
+      var_p = false;
+  if (!var_p)
+    {
+      error_at (OMP_CLAUSE_LOCATION (c),
+		"base of an array section in %qs clause is not a variable",
+		omp_clause_code_name[OMP_CLAUSE_CODE (c)]);
+      return true;
+    }
+  tree c_ref = c;
+  if (handle_omp_array_sections (c_ref, ort))
+    return true;
+  location_t loc = OMP_CLAUSE_LOCATION (c);
+  tree first = build_fold_addr_expr_loc (loc, OMP_CLAUSE_DECL (c));
+  tree start = (TREE_CODE (TREE_TYPE (base)) == ARRAY_TYPE
+		? build_fold_addr_expr_loc (loc, base) : base);
+  tree bias = fold_build2_loc (loc, MINUS_EXPR, ptrdiff_type_node,
+			       fold_convert_loc (loc, ptrdiff_type_node, first),
+			       fold_convert_loc (loc, ptrdiff_type_node, start));
+  bias = c_fully_fold (bias, false, NULL);
+  OMP_CLAUSE_DECL (c) = base;
+  if (TREE_CODE (TREE_TYPE (base)) == POINTER_TYPE)
+    OMP_CLAUSE_SET_CODE (c, OMP_CLAUSE_USE_DEVICE_PTR);
+  if (!integer_zerop (bias))
+    OMP_CLAUSE_USE_DEVICE_BIAS (c) = fold_convert_loc (loc, sizetype, bias);
   return false;
 }
 
@@ -16695,6 +16756,9 @@ c_finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
   bool init_use_destroy_seen = false;
   tree init_no_targetsync_clause = NULL_TREE;
   tree depend_clause = NULL_TREE;
+
+  if (!openacc)
+    clauses = omp_remove_duplicate_maps (clauses, true);
 
   bitmap_obstack_initialize (NULL);
   bitmap_initialize (&generic_head, &bitmap_default_obstack);
@@ -17892,6 +17956,7 @@ c_finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
 	    else if (bitmap_bit_p (&map_head, DECL_UID (t))
 		     && !bitmap_bit_p (&map_field_head, DECL_UID (t))
 		     && ort != C_ORT_OMP
+		     && ort != C_ORT_OMP_TARGET
 		     && ort != C_ORT_OMP_EXIT_DATA)
 	      {
 		if (OMP_CLAUSE_CODE (c) != OMP_CLAUSE_MAP)
@@ -18067,7 +18132,17 @@ c_finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
 
 	case OMP_CLAUSE_USE_DEVICE_ADDR:
 	  t = OMP_CLAUSE_DECL (c);
-	  if (VAR_P (t) || TREE_CODE (t) == PARM_DECL)
+	  if (TREE_CODE (t) == OMP_ARRAY_SECTION)
+	    {
+	      if (c_omp_use_device_addr_array_section (c, ort))
+		{
+		  remove = true;
+		  break;
+		}
+	      t = OMP_CLAUSE_DECL (c);
+	    }
+	  if ((VAR_P (t) || TREE_CODE (t) == PARM_DECL)
+	      && OMP_CLAUSE_CODE (c) == OMP_CLAUSE_USE_DEVICE_ADDR)
 	    c_mark_addressable (t);
 	  goto check_dup_generic;
 
