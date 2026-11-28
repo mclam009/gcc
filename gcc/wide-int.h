@@ -1174,7 +1174,7 @@ namespace wi
   };
 }
 
-inline wide_int_storage::wide_int_storage () : precision (0) {}
+inline wide_int_storage::wide_int_storage () : len (0), precision (0) {}
 
 /* Initialize the storage from integer X, in its natural precision.
    Note that we do not allow integers with host-dependent precision
@@ -1194,13 +1194,9 @@ inline wide_int_storage::wide_int_storage (const T &x)
 }
 
 inline wide_int_storage::wide_int_storage (const wide_int_storage &x)
+  : wide_int_storage ()
 {
-  memcpy (this, &x, sizeof (wide_int_storage));
-  if (UNLIKELY (x.precision > WIDE_INT_MAX_INL_PRECISION))
-    {
-      u.valp = XNEWVEC (HOST_WIDE_INT, CEIL (precision, HOST_BITS_PER_WIDE_INT));
-      memcpy (u.valp, x.u.valp, len * sizeof (HOST_WIDE_INT));
-    }
+  *this = x;
 }
 
 inline wide_int_storage::~wide_int_storage ()
@@ -1218,12 +1214,15 @@ wide_int_storage::operator = (const wide_int_storage &x)
 	return *this;
       XDELETEVEC (u.valp);
     }
-  memcpy (this, &x, sizeof (wide_int_storage));
+  precision = x.precision;
+  len = x.len;
   if (UNLIKELY (x.precision > WIDE_INT_MAX_INL_PRECISION))
     {
       u.valp = XNEWVEC (HOST_WIDE_INT, CEIL (x.precision, HOST_BITS_PER_WIDE_INT));
       memcpy (u.valp, x.u.valp, len * sizeof (HOST_WIDE_INT));
     }
+  else
+    u = x.u;
   return *this;
 }
 
@@ -1551,13 +1550,9 @@ inline widest_int_storage <N>::widest_int_storage (const T &x) : len (0)
 template <int N>
 inline
 widest_int_storage <N>::widest_int_storage (const widest_int_storage &x)
+  : widest_int_storage ()
 {
-  memcpy (this, &x, sizeof (widest_int_storage));
-  if (UNLIKELY (len > WIDE_INT_MAX_INL_ELTS))
-    {
-      u.valp = XNEWVEC (HOST_WIDE_INT, len);
-      memcpy (u.valp, x.u.valp, len * sizeof (HOST_WIDE_INT));
-    }
+  *this = x;
 }
 
 template <int N>
@@ -1577,12 +1572,14 @@ widest_int_storage <N>::operator = (const widest_int_storage &x)
 	return *this;
       XDELETEVEC (u.valp);
     }
-  memcpy (this, &x, sizeof (widest_int_storage));
+  len = x.len;
   if (UNLIKELY (len > WIDE_INT_MAX_INL_ELTS))
     {
       u.valp = XNEWVEC (HOST_WIDE_INT, len);
       memcpy (u.valp, x.u.valp, len * sizeof (HOST_WIDE_INT));
     }
+  else
+    u = x.u;
   return *this;
 }
 

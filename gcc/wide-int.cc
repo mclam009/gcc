@@ -2706,6 +2706,42 @@ test_round_for_mask ()
 				       wi::shwi (0xabc, prec)));
 }
 
+/* Copy across the inline storage boundary in both directions.  */
+
+template <typename T>
+static void
+test_storage_copies (const T &small, const T &large)
+{
+  T copy (large);
+  T assigned (small);
+  assigned = copy;
+  ASSERT_NE (large.get_val (), copy.get_val ());
+  ASSERT_NE (copy.get_val (), assigned.get_val ());
+  const T &alias = assigned;
+  assigned = alias;
+  copy = small;
+  ASSERT_EQ (small.get_precision (), copy.get_precision ());
+  ASSERT_EQ (large.get_precision (), assigned.get_precision ());
+  ASSERT_EQ (small, copy);
+  ASSERT_EQ (large, assigned);
+}
+
+/* Copying the base must not overwrite a derived field in its tail padding.  */
+
+static void
+test_widest_base_assignment ()
+{
+  struct tagged_int : widest_int { unsigned int tag; };
+  tagged_int src, dst;
+  widest_int &a = src, &b = dst;
+  a = 42;
+  src.tag = 1;
+  dst.tag = 2;
+  b = a;
+  ASSERT_EQ (42, b.to_shwi ());
+  ASSERT_EQ (2U, dst.tag);
+}
+
 /* Run all of the selftests within this file, for all value types.  */
 
 void
@@ -2714,6 +2750,14 @@ wide_int_cc_tests ()
   run_all_wide_int_tests <wide_int> ();
   run_all_wide_int_tests <offset_int> ();
   run_all_wide_int_tests <widest_int> ();
+  unsigned int bits = WIDE_INT_MAX_INL_PRECISION;
+  test_storage_copies (wi::mask (bits - 1, false, bits),
+		       wi::mask (bits + 1, false, bits + HOST_BITS_PER_WIDE_INT));
+  /* Even a single stored word needs heap storage at this precision.  */
+  test_storage_copies <wide_int> (wi::shwi (1, bits), wi::shwi (-1, bits + 1));
+  test_storage_copies (wi::mask <widest_int> (bits - 1, false),
+		       wi::mask <widest_int> (bits + 1, false));
+  test_widest_base_assignment ();
   test_overflow ();
   test_round_for_mask ();
   ASSERT_EQ (wi::mask (128, false, 128),
