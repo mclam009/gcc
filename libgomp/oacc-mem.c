@@ -127,6 +127,10 @@ acc_free (void *d)
   if (!d)
     return;
 
+  /* D may have been returned by acc_malloc in another host thread, so this
+     thread need not be attached to a device yet.  */
+  goacc_lazy_initialize ();
+
   struct goacc_thread *thr = goacc_thread ();
 
   assert (thr && thr->dev);
@@ -142,9 +146,6 @@ acc_free (void *d)
 
   gomp_mutex_lock (&acc_dev->lock);
 
-  /* We don't have to call lazy open here, as the ptr value must have
-     been returned by acc_malloc.  It's not permitted to pass NULL in
-     (unless you got that null from acc_malloc).  */
   if ((k = lookup_dev (&acc_dev->mem_map, d, 1)))
     {
       void *offset = d - k->tgt->tgt_start + k->tgt_offset;
@@ -174,8 +175,10 @@ static void
 memcpy_tofrom_device (bool dev_to, bool dev_from, void *dst, void *src,
 		      size_t s, int async, const char *libfnname)
 {
-  /* No need to call lazy open here, as the device pointer must have
-     been obtained from a routine that did that.  */
+  /* The device pointer may have been obtained in another host thread, so
+     this thread need not be attached to a device yet.  */
+  goacc_lazy_initialize ();
+
   struct goacc_thread *thr = goacc_thread ();
 
   assert (thr && thr->dev);
@@ -443,10 +446,12 @@ acc_map_data (void *h, void *d, size_t s)
 void
 acc_unmap_data (void *h)
 {
+  /* The address may have been mapped in another host thread, so this thread
+     need not be attached to a device yet.  */
+  goacc_lazy_initialize ();
+
   struct goacc_thread *thr = goacc_thread ();
   struct gomp_device_descr *acc_dev = thr->dev;
-
-  /* No need to call lazy open, as the address must have been mapped.  */
 
   /* This is a no-op on shared-memory targets.  */
   if (acc_dev->capabilities & GOMP_OFFLOAD_CAP_SHARED_MEM)
@@ -774,8 +779,9 @@ goacc_exit_datum_1 (struct gomp_device_descr *acc_dev, void *h, size_t s,
 static void
 goacc_exit_datum (void *h, size_t s, unsigned short kind, int async)
 {
-  /* No need to call lazy open, as the data must already have been
-     mapped.  */
+  /* The data may have been mapped in another host thread, or not at all, so
+     this thread need not be attached to a device yet.  */
+  goacc_lazy_initialize ();
 
   kind &= 0xff;
 
@@ -946,6 +952,8 @@ acc_update_self_async (void *h, size_t s, int async)
 void
 acc_attach_async (void **hostaddr, int async)
 {
+  goacc_lazy_initialize ();
+
   struct goacc_thread *thr = goacc_thread ();
   struct gomp_device_descr *acc_dev = thr->dev;
   goacc_aq aq = get_goacc_asyncqueue (async);
@@ -983,6 +991,8 @@ acc_attach (void **hostaddr)
 static void
 goacc_detach_internal (void **hostaddr, int async, bool finalize)
 {
+  goacc_lazy_initialize ();
+
   struct goacc_thread *thr = goacc_thread ();
   struct gomp_device_descr *acc_dev = thr->dev;
   struct splay_tree_key_s cur_node;

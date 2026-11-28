@@ -32,13 +32,20 @@
 #include "libgomp.h"
 #include "oacc-int.h"
 
+/* Return the calling host thread's OpenACC state.  Initialize lazily, as
+   GOACC_wait does for the wait directive, instead of failing in a host
+   thread that has not used OpenACC before: such a thread has initiated no
+   asynchronous operations, so there is no error, and the wait and test
+   routines find nothing of its own to wait for.  */
+
 static struct goacc_thread *
 get_goacc_thread (void)
 {
+  goacc_lazy_initialize ();
+
   struct goacc_thread *thr = goacc_thread ();
 
-  if (!thr || !thr->dev)
-    gomp_fatal ("no device active");
+  assert (thr && thr->dev);
 
   return thr;
 }
@@ -137,10 +144,7 @@ get_goacc_asyncqueue (int async)
 int
 acc_async_test (int async)
 {
-  struct goacc_thread *thr = goacc_thread ();
-
-  if (!thr || !thr->dev)
-    gomp_fatal ("no device active");
+  struct goacc_thread *thr = get_goacc_thread ();
 
   goacc_aq aq = lookup_goacc_asyncqueue (thr, false, async);
   if (!aq)
@@ -282,7 +286,7 @@ acc_wait_async (int async1, int async2)
 void
 acc_wait_all (void)
 {
-  struct goacc_thread *thr = goacc_thread ();
+  struct goacc_thread *thr = get_goacc_thread ();
 
   acc_prof_info prof_info;
   acc_api_info api_info;
