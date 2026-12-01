@@ -42,7 +42,7 @@ still_diagnosed (int *p, int n)
   s++;
 #pragma omp target update to(a2[1:2][1:4]) from(s) /* { dg-error "array section is not contiguous in 'to' clause" } */
 #pragma omp target map(a2) has_device_addr(a2[1:2][1:4]) /* { dg-error "array section is not contiguous in 'has_device_addr' clause" } */
-  s++; /* { dg-error "is not a variable in clause 'has_device_addr'" "" { target *-*-* } .-1 } */
+  s++;
 #pragma omp target data map(to: p[0:n]) use_device_ptr(p[0:2]) /* { dg-error "expected '\\\)' before '\\\['" } */
   s++;
 }

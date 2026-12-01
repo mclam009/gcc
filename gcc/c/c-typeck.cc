@@ -18135,13 +18135,13 @@ c_finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
 	  if (TREE_CODE (t) == OMP_ARRAY_SECTION)
 	    {
 	      if (handle_omp_array_sections (c, ort))
-		remove = true;
-	      else
 		{
-		  t = OMP_CLAUSE_DECL (c);
-		  while (TREE_CODE (t) == ARRAY_REF)
-		    t = TREE_OPERAND (t, 0);
+		  remove = true;
+		  break;
 		}
+	      t = OMP_CLAUSE_DECL (c);
+	      while (TREE_CODE (t) == ARRAY_REF)
+		t = TREE_OPERAND (t, 0);
 	    }
 	  bitmap_set_bit (&is_on_device_head, DECL_UID (t));
 	  if (VAR_P (t) || TREE_CODE (t) == PARM_DECL)
