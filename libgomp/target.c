@@ -1083,12 +1083,15 @@ kind_to_name (unsigned short kind, bool short_mapkind)
    HOSTADDRS, SIZES and KINDS, and MAPNUM updated.  Returns true if there are
    any iterators found.  ITERATOR_COUNT holds the iteration count of the
    iterator that generates each map (and 0 if not generated from an iterator).
+   If TABLE_P (the maps of a target region, which reads the target variables
+   table), an iterator without iterations generates a map of NULL of size 0,
+   which keeps its entry in the table: the region gets NULL there.
    HOSTADDRS, SIZES, KINDS and ITERATOR_COUNT must be freed afterwards if any
    merging occurs.  */
 
 static bool
 gomp_merge_iterator_maps (size_t *mapnum, void ***hostaddrs, size_t **sizes,
-			  void **kinds, size_t **iterator_count)
+			  void **kinds, size_t **iterator_count, bool table_p)
 {
   bool iterator_p = false;
   size_t map_count = 0;
@@ -1098,6 +1101,8 @@ gomp_merge_iterator_maps (size_t *mapnum, void ***hostaddrs, size_t **sizes,
     if ((*sizes)[i] == SIZE_MAX)
       {
 	uintptr_t *iterator_array = (*hostaddrs)[i];
+	if (iterator_array[0] == 0 && table_p)
+	  map_count++;
 	map_count += iterator_array[0];
 	iterator_p = true;
       }
@@ -1123,6 +1128,14 @@ gomp_merge_iterator_maps (size_t *mapnum, void ***hostaddrs, size_t **sizes,
 	{
 	  uintptr_t *iterator_array = (*hostaddrs)[i];
 	  size_t count = *iterator_array++;
+	  if (count == 0 && table_p)
+	    {
+	      new_hostaddrs[new_idx] = NULL;
+	      new_sizes[new_idx] = 0;
+	      new_kinds[new_idx] = (*skinds)[i];
+	      (*iterator_count)[new_idx] = 1;
+	      new_idx++;
+	    }
 	  for (size_t j = 0; j < count; j++)
 	    {
 	      new_hostaddrs[new_idx] = (void *) *iterator_array++;
@@ -1193,7 +1206,9 @@ gomp_map_vars_internal (struct gomp_device_descr *devicep,
   size_t *iterator_count = NULL;
   if (short_mapkind)  /* OpenMP */
     iterators_p = gomp_merge_iterator_maps (&mapnum, &hostaddrs, &sizes,
-					    &kinds, &iterator_count);
+					    &kinds, &iterator_count,
+					    (pragma_kind
+					     & GOMP_MAP_VARS_TARGET) != 0);
   struct target_mem_desc *tgt
     = gomp_malloc (sizeof (*tgt) + sizeof (tgt->list[0]) * mapnum);
   tgt->list_count = mapnum;
@@ -2403,7 +2418,7 @@ gomp_update (struct gomp_device_descr *devicep, size_t mapnum, void **hostaddrs,
 
   if (short_mapkind)  /* OpenMP */
     iterators_p = gomp_merge_iterator_maps (&mapnum, &hostaddrs, &sizes,
-					    &kinds, &iterator_count);
+					    &kinds, &iterator_count, false);
 
   gomp_mutex_lock (&devicep->lock);
   if (devicep->state == GOMP_DEVICE_FINALIZED)
@@ -4311,7 +4326,8 @@ gomp_exit_data (struct gomp_device_descr *devicep, size_t mapnum,
   size_t *iterator_count = NULL;
   bool iterators_p = false;
   iterators_p = gomp_merge_iterator_maps (&mapnum, &hostaddrs, &sizes,
-					  (void**) &kinds, &iterator_count);
+					  (void**) &kinds, &iterator_count,
+					  false);
 
   for (i = 0; i < mapnum; i++)
     if ((kinds[i] & typemask) == GOMP_MAP_DETACH)
