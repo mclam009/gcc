@@ -10054,6 +10054,71 @@ remap_omp_iterator_var (tree *tp, tree old_var, tree new_var)
   walk_tree (tp, remap_omp_iterator_var_1, vars, NULL);
 }
 
+/* Return a variable for the copy of an expression that declares the
+   automatic variable VAR, and map VAR to it in COPIES.  */
+
+static tree
+copy_omp_iterator_expr_var (tree var, hash_map<tree, tree> *copies)
+{
+  tree copy = copy_var_decl (var, DECL_NAME (var), TREE_TYPE (var));
+  DECL_SEEN_IN_BIND_EXPR_P (copy) = 0;
+  DECL_INITIAL (copy) = DECL_INITIAL (var);
+  copies->put (var, copy);
+  return copy;
+}
+
+/* Callback for walk_tree to copy the expression in *TP, its SAVE_EXPRs
+   included, and the automatic variables that it declares: the temporaries
+   of its TARGET_EXPRs and the variables of its BIND_EXPRs (those of
+   statement expressions).  DATA maps each SAVE_EXPR and TARGET_EXPR to its
+   copy and each of those variables to the variable of the copy.  */
+
+static tree
+copy_omp_iterator_expr_r (tree *tp, int *walk_subtrees, void *data)
+{
+  hash_map<tree, tree> *copies = (hash_map<tree, tree> *) data;
+  if (tree *copy = copies->get (*tp))
+    {
+      *tp = *copy;
+      *walk_subtrees = 0;
+      return NULL_TREE;
+    }
+
+  /* The original is gimplified as well, and a variable is declared and
+     initialized once: the copy declares variables of its own.  */
+  switch (TREE_CODE (*tp))
+    {
+    case SAVE_EXPR:
+    case TARGET_EXPR:
+      {
+	tree t = copy_node (*tp);
+	copies->put (*tp, t);
+	if (TREE_CODE (t) == TARGET_EXPR && VAR_P (TARGET_EXPR_SLOT (t)))
+	  copy_omp_iterator_expr_var (TARGET_EXPR_SLOT (t), copies);
+	*tp = t;
+	return NULL_TREE;
+      }
+    case BIND_EXPR:
+      {
+	/* walk_tree then walks the initializers of the new variables.  Other
+	   declarations, which declare no storage of the copy, are left out
+	   of it.  */
+	tree vars = NULL_TREE, *last = &vars;
+	for (tree var = BIND_EXPR_VARS (*tp); var; var = DECL_CHAIN (var))
+	  if (VAR_P (var) && !TREE_STATIC (var) && !DECL_EXTERNAL (var))
+	    {
+	      *last = copy_omp_iterator_expr_var (var, copies);
+	      last = &DECL_CHAIN (*last);
+	    }
+	copy_tree_r (tp, walk_subtrees, NULL);
+	BIND_EXPR_VARS (*tp) = vars;
+	return NULL_TREE;
+      }
+    default:
+      return copy_tree_r (tp, walk_subtrees, NULL);
+    }
+}
+
 /* Scan through all clauses using OpenMP iterators in LIST_P.  If any
    clauses have iterators with variables that are not used by the clause
    decl or size, issue a warning and replace the iterator with a copy with
@@ -10094,6 +10159,18 @@ remove_unused_omp_iterator_vars (tree *list_p)
 	}
       if (!need_new_iterators)
 	continue;
+
+      /* The clauses of a group share the expressions of their list item,
+	 SAVE_EXPRs too, which the loops of the clause that is gimplified
+	 first evaluate.  This clause gets loops of its own (or none), which
+	 must evaluate its expressions themselves: copy them before they are
+	 remapped.  */
+      hash_map<tree, tree> copies;
+      walk_tree (&OMP_CLAUSE_DECL (c), copy_omp_iterator_expr_r, &copies,
+		 NULL);
+      walk_tree (&OMP_CLAUSE_SIZE (c), copy_omp_iterator_expr_r, &copies,
+		 NULL);
+
       if (need_new_iterators && vars.is_empty ())
 	{
 	  /* No iteration variables are used in the clause - remove the
