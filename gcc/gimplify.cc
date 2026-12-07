@@ -16059,9 +16059,37 @@ gimplify_adjust_omp_clauses (gimple_seq *pre_p, gimple_seq body, tree *list_p,
 		    || OMP_CLAUSE_MAP_KIND (c) == GOMP_MAP_ATTACH_DETACH)
 		   && TREE_CODE (OMP_CLAUSE_SIZE (c)) != INTEGER_CST)
 	    {
-	      OMP_CLAUSE_SIZE (c)
-		= get_initialized_tmp_var (OMP_CLAUSE_SIZE (c), seq_p, NULL,
-					   false);
+	      if (OMP_CLAUSE_HAS_ITERATORS (c)
+		  && OMP_CLAUSE_MAP_KIND (c) != GOMP_MAP_ATTACH_DETACH)
+		{
+		  /* The region computes the pointer or reference from the
+		     address of the section, which is that of the first map
+		     that the iterators of the section expand to (in the host
+		     fallback and on a device), and the bias: take the bias of
+		     the first iteration, not that of the last.  The temporary
+		     is zeroed before the loops, so it is declared in the
+		     context that encloses them, which a parallel or task
+		     region around the construct knows, not in that of the
+		     loops.  */
+		  tree index = TREE_VEC_ELT (OMP_CLAUSE_ITERATORS (c), 8);
+		  tree bias = OMP_CLAUSE_SIZE (c);
+		  struct gimplify_ctx *loops_ctx = gimplify_ctxp;
+		  gimplify_ctxp = loops_ctx->prev_context;
+		  tree tmp = create_tmp_var (TREE_TYPE (bias));
+		  gimplify_assign (tmp, build_zero_cst (TREE_TYPE (bias)),
+				   pre_p);
+		  gimplify_ctxp = loops_ctx;
+		  tree first = build2 (EQ_EXPR, boolean_type_node, index,
+				       size_one_node);
+		  tree set = build2 (MODIFY_EXPR, void_type_node, tmp, bias);
+		  gimplify_and_add (build3 (COND_EXPR, void_type_node, first,
+					    set, NULL_TREE), seq_p);
+		  OMP_CLAUSE_SIZE (c) = tmp;
+		}
+	      else
+		OMP_CLAUSE_SIZE (c)
+		  = get_initialized_tmp_var (OMP_CLAUSE_SIZE (c), seq_p, NULL,
+					     false);
 	      if ((ctx->region_type & ORT_TARGET) != 0)
 		omp_add_variable (ctx, OMP_CLAUSE_SIZE (c),
 				  GOVD_FIRSTPRIVATE | GOVD_SEEN);
