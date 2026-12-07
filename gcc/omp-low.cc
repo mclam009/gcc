@@ -3146,6 +3146,28 @@ scan_omp_single (gomp_single *stmt, omp_context *outer_ctx)
     layout_type (ctx->record_type);
 }
 
+/* Scan the loops that expand the iterators of the clauses of the target
+   construct STMT in CTX, the context that encloses the construct, as they
+   run there: a variable of a parallel or task region that encloses the
+   construct is remapped.  Their labels are remapped too, so remap the label
+   of the loop body that each clause with iterators refers to.  */
+
+static void
+scan_omp_target_iterator_loops (gomp_target *stmt, omp_context *ctx)
+{
+  gimple_seq *loops = gimple_omp_target_iterator_loops_ptr (stmt);
+  if (ctx == NULL || gimple_seq_empty_p (*loops))
+    return;
+
+  scan_omp (loops, ctx);
+  for (tree c = gimple_omp_target_clauses (stmt); c; c = OMP_CLAUSE_CHAIN (c))
+    if (OMP_CLAUSE_HAS_ITERATORS (c))
+      {
+	tree it = OMP_CLAUSE_ITERATORS (c);
+	TREE_VEC_ELT (it, 6) = remap_decl (TREE_VEC_ELT (it, 6), &ctx->cb);
+      }
+}
+
 /* Scan a GIMPLE_OMP_TARGET.  */
 
 static void
@@ -4291,6 +4313,7 @@ scan_omp_1_stmt (gimple_stmt_iterator *gsi, bool *handled_ops_p,
       break;
 
     case GIMPLE_OMP_TARGET:
+      scan_omp_target_iterator_loops (as_a <gomp_target *> (stmt), ctx);
       if (is_gimple_omp_offloaded (stmt))
 	{
 	  taskreg_nesting_level++;
@@ -15177,6 +15200,9 @@ lower_omp_1 (gimple_stmt_iterator *gsi_p, omp_context *ctx)
 	lower_omp_regimplify_operands (ctx, stmt, gsi_p);
       break;
     case GIMPLE_OMP_TARGET:
+      /* The loops that expand the iterators of the clauses run in the
+	 enclosing context.  */
+      lower_omp (gimple_omp_target_iterator_loops_ptr (stmt), ctx);
       ctx = maybe_lookup_ctx (stmt);
       gcc_assert (ctx);
       lower_omp_target (gsi_p, ctx);

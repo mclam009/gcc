@@ -10452,7 +10452,9 @@ enter_omp_iterator_loop_context (tree c, gomp_target *stmt,
   return enter_omp_iterator_loop_context (c, loops_seq_p, alt_seq_p);
 }
 
-/* Exit the Gimplification context for the OpenMP clause C.  */
+/* Exit the Gimplification context for the OpenMP clause C.  Its temporaries
+   are declared in the enclosing context, where the loops are emitted: a
+   parallel or task region that encloses the construct must know them.  */
 
 void
 exit_omp_iterator_loop_context (tree c)
@@ -10461,7 +10463,16 @@ exit_omp_iterator_loop_context (tree c)
     return;
   while (!gimplify_ctxp->bind_expr_stack.is_empty ())
     gimple_pop_bind_expr ();
+  tree temps = gimplify_ctxp->temps;
+  gimplify_ctxp->temps = NULL_TREE;
   pop_gimplify_context (NULL);
+  while (temps)
+    {
+      tree next = DECL_CHAIN (temps);
+      DECL_CHAIN (temps) = gimplify_ctxp->temps;
+      gimplify_ctxp->temps = temps;
+      temps = next;
+    }
 }
 
 /* If *LIST_P contains any OpenMP depend clauses with iterators,
@@ -16143,19 +16154,12 @@ gimplify_adjust_omp_clauses (gimple_seq *pre_p, gimple_seq body, tree *list_p,
 		     address of the section, which is that of the first map
 		     that the iterators of the section expand to (in the host
 		     fallback and on a device), and the bias: take the bias of
-		     the first iteration, not that of the last.  The temporary
-		     is zeroed before the loops, so it is declared in the
-		     context that encloses them, which a parallel or task
-		     region around the construct knows, not in that of the
-		     loops.  */
+		     the first iteration, not that of the last.  */
 		  tree index = TREE_VEC_ELT (OMP_CLAUSE_ITERATORS (c), 8);
 		  tree bias = OMP_CLAUSE_SIZE (c);
-		  struct gimplify_ctx *loops_ctx = gimplify_ctxp;
-		  gimplify_ctxp = loops_ctx->prev_context;
 		  tree tmp = create_tmp_var (TREE_TYPE (bias));
 		  gimplify_assign (tmp, build_zero_cst (TREE_TYPE (bias)),
 				   pre_p);
-		  gimplify_ctxp = loops_ctx;
 		  tree first = build2 (EQ_EXPR, boolean_type_node, index,
 				       size_one_node);
 		  tree set = build2 (MODIFY_EXPR, void_type_node, tmp, bias);
