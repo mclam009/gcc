@@ -13503,7 +13503,9 @@ lower_omp_target (gimple_stmt_iterator *gsi_p, omp_context *ctx)
 		&& is_omp_target (stmt))
 	      {
 		x = build_sender_ref (c, ctx);
-		gimplify_assign (x, build_fold_addr_expr (var), &ilist);
+		gimplify_assign (x, lower_omp_map_iterator_expr
+				      (build_fold_addr_expr (var), c, stmt),
+				 &ilist);
 	      }
 	    else if (nc)
 	      {
@@ -13563,13 +13565,17 @@ lower_omp_target (gimple_stmt_iterator *gsi_p, omp_context *ctx)
 			gimplify_assign (avar, var, &ilist);
 		      }
 		    avar = build_fold_addr_expr (avar);
-		    gimplify_assign (x, avar, &ilist);
+		    /* The pointer of a variable-length array (map (x[it][:1])
+		       with 'int *x[n]').  */
+		    gimplify_assign (x, lower_omp_map_iterator_expr (avar, c,
+								     stmt),
+				     &ilist);
 		    if ((GOMP_MAP_COPY_FROM_P (map_kind)
 			 || map_kind == GOMP_MAP_FORCE_DEVICEPTR)
 			&& !TYPE_READONLY (TREE_TYPE (var)))
 		      {
-			x = unshare_expr (x);
-			x = build_simple_mem_ref (x);
+			/* With iterators, X holds the iterator array.  */
+			x = build_simple_mem_ref (unshare_expr (avar));
 			gimplify_assign (var, x, &olist);
 		      }
 		  }
@@ -13587,6 +13593,7 @@ lower_omp_target (gimple_stmt_iterator *gsi_p, omp_context *ctx)
 			     || (!omp_is_allocatable_or_ptr (var)
 				 && !omp_check_optional_argument (var, false)))
 		      var = build_fold_addr_expr (var);
+		    var = lower_omp_map_iterator_expr (var, c, stmt);
 		    gimplify_assign (x, var, &ilist);
 		  }
 	      }
