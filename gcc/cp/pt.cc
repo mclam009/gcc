@@ -18565,6 +18565,45 @@ maybe_dependent_member_ref (tree t, tree args, tsubst_flags_t complain,
 				 TREE_CODE (t) == TEMPLATE_DECL);
 }
 
+/* Helper function for tsubst_omp_clause_decl and tsubst_omp_clauses:
+   instantiate the OpenMP iterators ITERS.  The new iterator variables become
+   the local specializations of the old ones, so this must come before the
+   instantiation of the list items that use them.  The clauses of one list
+   share their iterators, and ITERATOR_CACHE holds the last ones
+   instantiated.  */
+
+static tree
+tsubst_omp_iterators (tree iters, tree args, tsubst_flags_t complain,
+		      tree in_decl, tree *iterator_cache)
+{
+  if (iterator_cache[0] == iters)
+    return iterator_cache[1];
+
+  tree ret;
+  tree *tp = &ret;
+  begin_scope (sk_omp, NULL);
+  for (tree it = iters; it; it = TREE_CHAIN (it))
+    {
+      *tp = copy_node (it);
+      TREE_VEC_ELT (*tp, 0)
+	= tsubst_decl (TREE_VEC_ELT (it, 0), args, complain);
+      DECL_CONTEXT (TREE_VEC_ELT (*tp, 0)) = current_function_decl;
+      pushdecl (TREE_VEC_ELT (*tp, 0));
+      TREE_VEC_ELT (*tp, 1)
+	= tsubst_stmt (TREE_VEC_ELT (it, 1), args, complain, in_decl);
+      TREE_VEC_ELT (*tp, 2)
+	= tsubst_stmt (TREE_VEC_ELT (it, 2), args, complain, in_decl);
+      TREE_VEC_ELT (*tp, 3)
+	= tsubst_stmt (TREE_VEC_ELT (it, 3), args, complain, in_decl);
+      TREE_CHAIN (*tp) = NULL_TREE;
+      tp = &TREE_CHAIN (*tp);
+    }
+  TREE_VEC_ELT (ret, 5) = poplevel (1, 1, 0);
+  iterator_cache[0] = iters;
+  iterator_cache[1] = ret;
+  return ret;
+}
+
 /* Helper function for tsubst_omp_clauses, used for instantiation of
    OMP_CLAUSE_DECL of clauses.  */
 
@@ -18578,33 +18617,8 @@ tsubst_omp_clause_decl (tree decl, tree args, tsubst_flags_t complain,
   /* Handle OpenMP iterators.  */
   if (OMP_ITERATOR_DECL_P (decl))
     {
-      tree ret;
-      if (iterator_cache[0] == TREE_PURPOSE (decl))
-	ret = iterator_cache[1];
-      else
-	{
-	  tree *tp = &ret;
-	  begin_scope (sk_omp, NULL);
-	  for (tree it = TREE_PURPOSE (decl); it; it = TREE_CHAIN (it))
-	    {
-	      *tp = copy_node (it);
-	      TREE_VEC_ELT (*tp, 0)
-		= tsubst_decl (TREE_VEC_ELT (it, 0), args, complain);
-	      DECL_CONTEXT (TREE_VEC_ELT (*tp, 0)) = current_function_decl;
-	      pushdecl (TREE_VEC_ELT (*tp, 0));
-	      TREE_VEC_ELT (*tp, 1)
-		= tsubst_stmt (TREE_VEC_ELT (it, 1), args, complain, in_decl);
-	      TREE_VEC_ELT (*tp, 2)
-		= tsubst_stmt (TREE_VEC_ELT (it, 2), args, complain, in_decl);
-	      TREE_VEC_ELT (*tp, 3)
-		= tsubst_stmt (TREE_VEC_ELT (it, 3), args, complain, in_decl);
-	      TREE_CHAIN (*tp) = NULL_TREE;
-	      tp = &TREE_CHAIN (*tp);
-	    }
-	  TREE_VEC_ELT (ret, 5) = poplevel (1, 1, 0);
-	  iterator_cache[0] = TREE_PURPOSE (decl);
-	  iterator_cache[1] = ret;
-	}
+      tree ret = tsubst_omp_iterators (TREE_PURPOSE (decl), args, complain,
+				       in_decl, iterator_cache);
       return build_tree_list (ret, tsubst_omp_clause_decl (TREE_VALUE (decl),
 							   args, complain,
 							   in_decl, NULL));
@@ -18704,6 +18718,12 @@ tsubst_omp_clauses (tree clauses, enum c_omp_region_type ort,
 	case OMP_CLAUSE_HAS_DEVICE_ADDR:
 	case OMP_CLAUSE_INCLUSIVE:
 	case OMP_CLAUSE_EXCLUSIVE:
+	  /* The iterators of map and motion clauses are not in the decl: they
+	     must be instantiated before it, which uses their variables.  */
+	  if (OMP_CLAUSE_HAS_ITERATORS (oc))
+	    OMP_CLAUSE_ITERATORS (nc)
+	      = tsubst_omp_iterators (OMP_CLAUSE_ITERATORS (oc), args, complain,
+				      in_decl, iterator_cache);
 	  OMP_CLAUSE_DECL (nc)
 	    = tsubst_omp_clause_decl (OMP_CLAUSE_DECL (oc), args, complain,
 				      in_decl, iterator_cache);
