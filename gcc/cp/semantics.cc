@@ -11202,6 +11202,71 @@ finish_omp_target_clauses_r (tree *tp, int *walk_subtrees, void *ptr)
   return NULL_TREE;
 }
 
+/* True if T is a variable of the lambda function whose closure object is
+   CLOSURE that is a member of it, i.e. captured by the lambda.  The captured
+   this pointer, which has a mapping of its own, is not one.  */
+
+static bool
+omp_lambda_capture_p (tree t, tree closure)
+{
+  return (closure
+	  && (VAR_P (t)
+	      || TREE_CODE (t) == PARM_DECL
+	      || TREE_CODE (t) == RESULT_DECL)
+	  && DECL_HAS_VALUE_EXPR_P (t)
+	  && TREE_CODE (DECL_VALUE_EXPR (t)) == COMPONENT_REF
+	  && operand_equal_p (closure, TREE_OPERAND (DECL_VALUE_EXPR (t), 0))
+	  && !is_this_parameter (t));
+}
+
+/* True if T, the this of a lambda function, is the address of the copy of
+   the object that the lambda captures by copy ([*this]), a member of its
+   closure object, not a captured pointer.  */
+
+static bool
+omp_lambda_this_copy_p (tree t)
+{
+  STRIP_NOPS (t);
+  return ((VAR_P (t) || TREE_CODE (t) == PARM_DECL)
+	  && DECL_HAS_VALUE_EXPR_P (t)
+	  && TREE_CODE (DECL_VALUE_EXPR (t)) == ADDR_EXPR);
+}
+
+/* walk_tree callback: a dereference of a lambda capture, CLOSURE being the
+   closure object of the lambda.  */
+
+static tree
+omp_lambda_capture_deref_r (tree *tp, int *, void *closure)
+{
+  if (TREE_CODE (*tp) == INDIRECT_REF || TREE_CODE (*tp) == MEM_REF)
+    {
+      tree op = TREE_OPERAND (*tp, 0);
+      STRIP_NOPS (op);
+      if (omp_lambda_capture_p (op, (tree) closure))
+	return op;
+    }
+  return NULL_TREE;
+}
+
+/* Report a map clause C of the lambda capture VAR in a target construct of
+   the lambda, which the code below cannot map yet, once for each of them.
+   The workaround maps the same storage: a local copy of a captured array, or
+   of a captured pointer mapped from the device, would not get its results.  */
+
+static void
+omp_lambda_capture_map_sorry (tree c, tree var, hash_set<tree> *reported)
+{
+  if (reported->add (var))
+    return;
+  auto_diagnostic_group d;
+  sorry_at (OMP_CLAUSE_LOCATION (c),
+	    "%<map%> clause through %qD, which the lambda captures, in a "
+	    "%<target%> construct of the lambda", var);
+  inform (OMP_CLAUSE_LOCATION (c),
+	  "map the data through a local pointer made before the construct "
+	  "instead of through %qD", var);
+}
+
 /* Helper function for finish_omp_target, and also from tsubst_expr.
    Create additional clauses for mapping of non-static members, lambda objects,
    etc.  */
@@ -11273,6 +11338,20 @@ finish_omp_target_clauses (location_t loc, tree body, tree *clauses_ptr)
 
   tree omp_target_this_expr = NULL_TREE;
   tree *explicit_this_deref_map = NULL;
+  if (data.this_expr_accessed
+      && DECL_LAMBDA_FUNCTION_P (current_function_decl)
+      && omp_lambda_this_copy_p (TREE_OPERAND (data.current_object, 0)))
+    {
+      /* The lambda captures *this by copy: its this is the address of the
+	 copy, a member of the closure object, which the code below takes
+	 for a pointer that it maps.  */
+      auto_diagnostic_group d;
+      sorry_at (loc, "%<this%> of a lambda that captures %<*this%> in a "
+		"%<target%> construct of the lambda");
+      inform (loc, "map the data through a local pointer made before the "
+	      "construct instead of through %<this%>");
+      return;
+    }
   if (data.this_expr_accessed)
     {
       omp_target_this_expr = TREE_OPERAND (data.current_object, 0);
@@ -11360,6 +11439,7 @@ finish_omp_target_clauses (location_t loc, tree body, tree *clauses_ptr)
 
   if (DECL_LAMBDA_FUNCTION_P (current_function_decl))
     {
+      hash_set<tree> reported_captures;
       if (omp_target_this_expr)
 	{
 	  STRIP_NOPS (omp_target_this_expr);
@@ -11418,9 +11498,17 @@ finish_omp_target_clauses (location_t loc, tree body, tree *clauses_ptr)
 		       "map(*__closure->ptr/ref), map(<ptr_kind>:__closure->ref"
 		    */
 		    tree nc = OMP_CLAUSE_CHAIN (*p);
-		    gcc_assert (nc != NULL_TREE
-				&& OMP_CLAUSE_CODE (nc) == OMP_CLAUSE_MAP
-				&& OMP_CLAUSE_MAP_KIND (nc) == nc_kind);
+		    if (nc == NULL_TREE
+			|| OMP_CLAUSE_CODE (nc) != OMP_CLAUSE_MAP
+			|| OMP_CLAUSE_MAP_KIND (nc) != nc_kind)
+		      {
+			/* Not that sequence but a map through the variable
+			   (of an array section of it, ...), which this
+			   cannot replace.  */
+			omp_lambda_capture_map_sorry (*p, orig_decl,
+						      &reported_captures);
+			break;
+		      }
 		    /* Update with user specified kind and size.  */
 		    kind = OMP_CLAUSE_MAP_KIND (*p);
 		    size = OMP_CLAUSE_SIZE (*p);
@@ -11443,6 +11531,42 @@ finish_omp_target_clauses (location_t loc, tree body, tree *clauses_ptr)
 	      OMP_CLAUSE_SIZE (c) = size_zero_node;
 	      new_clauses.safe_push (c);
 	    }
+	}
+
+      /* The map clauses through a capture that are left, the firstprivate
+	 pointer or reference of an array section of it and the attachments
+	 of pointers reached through it, name the capture, whose value is a
+	 member of the closure object: the middle end cannot map them yet.
+	 A template has them once it is instantiated.  */
+      tree *p = clauses_ptr;
+      while (*p && !processing_template_decl)
+	{
+	  tree c = *p, var = NULL_TREE;
+	  if (OMP_CLAUSE_CODE (c) == OMP_CLAUSE_MAP)
+	    switch (OMP_CLAUSE_MAP_KIND (c))
+	      {
+	      case GOMP_MAP_FIRSTPRIVATE_POINTER:
+	      case GOMP_MAP_FIRSTPRIVATE_REFERENCE:
+		var = OMP_CLAUSE_DECL (c);
+		STRIP_NOPS (var);
+		if (!omp_lambda_capture_p (var, data.current_closure))
+		  var = NULL_TREE;
+		break;
+	      case GOMP_MAP_ATTACH_DETACH:
+		var = cp_walk_tree_without_duplicates
+			(&OMP_CLAUSE_DECL (c), omp_lambda_capture_deref_r,
+			 data.current_closure);
+		break;
+	      default:
+		break;
+	      }
+	  if (var)
+	    {
+	      omp_lambda_capture_map_sorry (c, var, &reported_captures);
+	      *p = OMP_CLAUSE_CHAIN (c);
+	    }
+	  else
+	    p = &OMP_CLAUSE_CHAIN (c);
 	}
     }
 
