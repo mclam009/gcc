@@ -16680,6 +16680,8 @@ c_finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
   bool oacc_async = false;
   tree last_iterators = NULL_TREE;
   bool last_iterators_remove = false;
+  tree last_map_iterators = NULL_TREE;
+  bool last_map_iterators_remove = false;
   tree *nogroup_seen = NULL;
   tree *order_clause = NULL;
   /* 1 if normal/task reduction has been seen, -1 if inscan reduction
@@ -17636,11 +17638,22 @@ c_finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
 	  /* FALLTHRU */
 	case OMP_CLAUSE_TO:
 	case OMP_CLAUSE_FROM:
-	  if (OMP_CLAUSE_ITERATORS (c)
-	      && c_omp_finish_iterators (OMP_CLAUSE_ITERATORS (c)))
+	  if (OMP_CLAUSE_ITERATORS (c))
 	    {
-	      t = error_mark_node;
-	      break;
+	      /* The clauses of one list share their iterators.  Finish them
+		 once: finishing a pointer iterator again would convert its
+		 step to bytes again.  */
+	      if (OMP_CLAUSE_ITERATORS (c) != last_map_iterators)
+		{
+		  last_map_iterators = OMP_CLAUSE_ITERATORS (c);
+		  last_map_iterators_remove
+		    = c_omp_finish_iterators (last_map_iterators);
+		}
+	      if (last_map_iterators_remove)
+		{
+		  t = error_mark_node;
+		  break;
+		}
 	    }
 	  /* FALLTHRU */
 	case OMP_CLAUSE__CACHE_:
