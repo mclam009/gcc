@@ -7869,6 +7869,118 @@ cp_finish_omp_init_prefer_type (tree pref_type)
   return t;
 }
 
+/* Callback for cp_walk_tree: find a temporary whose cleanup is not inside a
+   CLEANUP_POINT_EXPR.  */
+
+static tree
+cp_omp_find_cleanup_r (tree *tp, int *walk_subtrees, void *)
+{
+  if (TREE_CODE (*tp) == CLEANUP_POINT_EXPR || TYPE_P (*tp))
+    *walk_subtrees = 0;
+  else if (TREE_CODE (*tp) == TARGET_EXPR && TARGET_EXPR_CLEANUP (*tp))
+    return *tp;
+  return NULL_TREE;
+}
+
+/* Wrap *TP, an operand of a list item that is evaluated for its value, in a
+   CLEANUP_POINT_EXPR if it has a temporary whose cleanup is outside of
+   one.  */
+
+static void
+cp_omp_wrap_cleanup_point (tree *tp)
+{
+  if (*tp == NULL_TREE
+      || error_operand_p (*tp)
+      || TREE_CODE (*tp) == CLEANUP_POINT_EXPR)
+    return;
+  if (cp_walk_tree_without_duplicates (tp, cp_omp_find_cleanup_r, NULL))
+    *tp = fold_build_cleanup_point_expr (TREE_TYPE (*tp), *tp);
+}
+
+/* Nothing makes the list item *TP of an OpenMP or OpenACC clause a full
+   expression, so the cleanup of a temporary in it, such as S's destructor in
+   map(a[S (1).v][0:2]), would be left outside of every CLEANUP_POINT_EXPR,
+   which is invalid GIMPLE.  Give each subscript (an index, a low bound or a
+   length) and each other operand that is evaluated for its value a cleanup
+   point of its own, as the expressions of the if and num_threads clauses and
+   of iterators have: its temporaries are destroyed once it is evaluated.  The
+   operands that designate the storage of the list item are not wrapped.  */
+
+static void
+cp_omp_list_item_cleanup_points (tree *tp)
+{
+  while (*tp && !error_operand_p (*tp))
+    {
+      tree t = *tp;
+      switch (TREE_CODE (t))
+	{
+	case OMP_ARRAY_SECTION:
+	  cp_omp_wrap_cleanup_point (&TREE_OPERAND (t, 1));
+	  cp_omp_wrap_cleanup_point (&TREE_OPERAND (t, 2));
+	  tp = &TREE_OPERAND (t, 0);
+	  break;
+	case ARRAY_REF:
+	case ARRAY_RANGE_REF:
+	case POINTER_PLUS_EXPR:
+	  cp_omp_wrap_cleanup_point (&TREE_OPERAND (t, 1));
+	  tp = &TREE_OPERAND (t, 0);
+	  break;
+	case COMPOUND_EXPR:
+	  cp_omp_wrap_cleanup_point (&TREE_OPERAND (t, 0));
+	  tp = &TREE_OPERAND (t, 1);
+	  break;
+	case COMPONENT_REF:
+	case INDIRECT_REF:
+	case ADDR_EXPR:
+	CASE_CONVERT:
+	case VIEW_CONVERT_EXPR:
+	case NON_LVALUE_EXPR:
+	  tp = &TREE_OPERAND (t, 0);
+	  break;
+	default:
+	  /* A pointer or a reference, such as the value of a call, can be
+	     wrapped; an object cannot.  */
+	  if (!DECL_P (t)
+	      && TREE_TYPE (t)
+	      && (POINTER_TYPE_P (TREE_TYPE (t))
+		  || INTEGRAL_TYPE_P (TREE_TYPE (t))))
+	    cp_omp_wrap_cleanup_point (tp);
+	  return;
+	}
+    }
+}
+
+/* Call cp_omp_list_item_cleanup_points for the list item of clause C, if C
+   is one whose list items can have subscripts.  */
+
+static void
+cp_omp_clause_cleanup_points (tree c)
+{
+  switch (OMP_CLAUSE_CODE (c))
+    {
+    case OMP_CLAUSE_MAP:
+    case OMP_CLAUSE_TO:
+    case OMP_CLAUSE_FROM:
+    case OMP_CLAUSE__CACHE_:
+    case OMP_CLAUSE_REDUCTION:
+    case OMP_CLAUSE_IN_REDUCTION:
+    case OMP_CLAUSE_TASK_REDUCTION:
+    case OMP_CLAUSE_USE_DEVICE_ADDR:
+    case OMP_CLAUSE_HAS_DEVICE_ADDR:
+      cp_omp_list_item_cleanup_points (&OMP_CLAUSE_DECL (c));
+      break;
+    case OMP_CLAUSE_DEPEND:
+    case OMP_CLAUSE_AFFINITY:
+      if (OMP_CLAUSE_DECL (c) && OMP_ITERATOR_DECL_P (OMP_CLAUSE_DECL (c)))
+	cp_omp_list_item_cleanup_points (&TREE_VALUE (OMP_CLAUSE_DECL (c)));
+      else
+	cp_omp_list_item_cleanup_points (&OMP_CLAUSE_DECL (c));
+      break;
+    default:
+      break;
+    }
+}
+
 /* For all elements of CLAUSES, validate them vs OpenMP constraints.
    Remove any elements from the list that are invalid.  */
 
@@ -7950,6 +8062,9 @@ finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
 	      OMP_CLAUSE_ITERATORS (gc) = OMP_CLAUSE_ITERATORS (*grp_start_p);
 	  grp_start_p = NULL;
 	}
+
+      if (!processing_template_decl)
+	cp_omp_clause_cleanup_points (c);
 
       switch (OMP_CLAUSE_CODE (c))
 	{
