@@ -18142,8 +18142,17 @@ c_finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
 	      t = OMP_CLAUSE_DECL (c);
 	      while (TREE_CODE (t) == ARRAY_REF)
 		t = TREE_OPERAND (t, 0);
+	      if (INDIRECT_REF_P (t))
+		{
+		  sorry_at (OMP_CLAUSE_LOCATION (c),
+			    "array section with a pointer base in %qs clause",
+			    omp_clause_code_name[OMP_CLAUSE_CODE (c)]);
+		  remove = true;
+		  break;
+		}
 	    }
-	  bitmap_set_bit (&is_on_device_head, DECL_UID (t));
+	  if (DECL_P (t))
+	    bitmap_set_bit (&is_on_device_head, DECL_UID (t));
 	  if (VAR_P (t) || TREE_CODE (t) == PARM_DECL)
 	    c_mark_addressable (t);
 	  goto check_dup_generic_t;

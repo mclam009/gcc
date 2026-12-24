@@ -10053,9 +10053,24 @@ finish_omp_clauses (tree clauses, enum c_omp_region_type ort)
 	      t = OMP_CLAUSE_DECL (c);
 	      while (TREE_CODE (t) == OMP_ARRAY_SECTION)
 		t = TREE_OPERAND (t, 0);
+	      bool pointer_base_p = false;
 	      while (INDIRECT_REF_P (t)
 		     || TREE_CODE (t) == ARRAY_REF)
-		t = TREE_OPERAND (t, 0);
+		{
+		  if (INDIRECT_REF_P (t)
+		      && TREE_TYPE (TREE_OPERAND (t, 0))
+		      && TYPE_PTR_P (TREE_TYPE (TREE_OPERAND (t, 0))))
+		    pointer_base_p = true;
+		  t = TREE_OPERAND (t, 0);
+		}
+	      if (pointer_base_p)
+		{
+		  sorry_at (OMP_CLAUSE_LOCATION (c),
+			    "array section with a pointer base in %qs clause",
+			    omp_clause_code_name[OMP_CLAUSE_CODE (c)]);
+		  remove = true;
+		  break;
+		}
 	    }
 	  if (VAR_P (t) || TREE_CODE (t) == PARM_DECL)
 	    {
